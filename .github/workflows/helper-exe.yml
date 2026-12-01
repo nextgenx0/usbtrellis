@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Windows frozen build of the helper (packaging/BUILD.md). Two independent jobs:
+#   release:     the onedir release bundle from the hash-pinned lock, smoke test, release-content check, SBOM,
+#                licence report, checksums, corresponding source -> artifact usbtrellis-helper-win64-<sha10>
+#   test-bundle: a TEST-ONLY bundle wired to the fake device, used to run the process-level conformance tests
+#                against frozen code -> artifact usbtrellis-helper-TEST-ONLY-fakes-NOT-FOR-RELEASE-<sha>
+# Pushes build it through test-kit.yml (workflow_call), so each push builds the bundle once.
+name: helper-exe
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:  # test-kit.yml builds the test kit from this release bundle
+permissions:
+  contents: read
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+jobs:
+  release:
+    name: helper exe release bundle (windows, py3.13)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Names
+        id: names
+        run: |
+          short="${GITHUB_SHA::10}"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=usbtrellis-helper-win64-$short" >> "$GITHUB_OUTPUT"
+      - name: Build environment from the hash-pinned lock
+        run: |
+          python -m venv ../.build-venv
+          ../.build-venv/Scripts/python -m pip install --require-hashes --only-binary :all: --no-deps -r packaging/build.lock
+          ../.build-venv/Scripts/python -m pip check
+      - name: Tools environment (CI only, never bundled)
+        run: |
+          python -m venv ../.tools-venv
+          ../.tools-venv/Scripts/python -m pip install --require-hashes --only-binary :all: --no-deps -r packaging/tools.lock
+      - name: Build onedir bundle
+        run: ../.build-venv/Scripts/pyinstaller --clean --noconfirm packaging/usbtrellis-helper.spec
+      - name: SBOM, licence report, THIRD_PARTY_LICENSES.txt, SOURCE.txt
+        run: |
+          mkdir -p release
+          ../.build-venv/Scripts/python packaging/bundle_report.py --manifest dist/usbtrellis-helper.manifest.json \
+            --bundle dist/usbtrellis-helper --sbom release/usbtrellis-helper-sbom.cdx.json \
+            --report release/licence-report.md --commit "$GITHUB_SHA"
+          ../.tools-venv/Scripts/python packaging/validate_sbom.py release/usbtrellis-helper-sbom.cdx.json
+          cat release/licence-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Release-content check (no test code, no symbolicator-server, licences present)
+        run: ../.build-venv/Scripts/python packaging/check_release.py dist/usbtrellis-helper
+      - name: Smoke test of the built exe
+        run: |
+          ../.build-venv/Scripts/python packaging/smoke_test.py dist/usbtrellis-helper/usbtrellis-helper.exe \
+            --json release/smoke-test.json | tee smoke.txt
+          { echo '## Smoke test'; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Test console (tools/drive.py) against the built exe
+        run: |
+          exe="$PWD/dist/usbtrellis-helper/usbtrellis-helper.exe"
+          mkdir -p drive-run && cd drive-run
+          printf '{"op":"ping","args":{}}\n{"op":"devices.list","args":{"network":false}}\n:sleep 4000\n:quit\n' > utility.txt
+          python ../tools/drive.py --utility --exe "$exe" --script utility.txt | tee utility.out
+          grep -q '"ev":"hello"' utility.out
+          grep -q '"re":"r2","ok":true' utility.out
+          grep -q 'helper exited with 0' utility.out
+          printf '{"op":"ping","args":{}}\n:sleep 4000\n{"op":"session.status","args":{}}\n:quit\n' > session.txt
+          python ../tools/drive.py --udid 00008110-000A1B2C3D4E5F60 --transport usb \
+            --exe "$exe" --script session.txt --debug | tee session.out
+          grep -q '"data_pipes":true' session.out
+          grep -q '"state":"waiting_device"' session.out
+          grep -q 'helper exited with 0' session.out
+          ls logs/console-*.txt logs/helper-stderr-*.txt
+      - name: Corresponding source (GPL-3.0 section 6)
+        run: |
+          git archive --format=zip --prefix=usbtrellis-source/ \
+            -o "release/usbtrellis-helper-source-${{ steps.names.outputs.short }}.zip" HEAD
+      - name: Assemble artifact and SHA256SUMS
+        run: |
+          cd dist
+          find usbtrellis-helper -type f -print0 | sort -z | xargs -0 sha256sum > ../release/bundle-files.sha256
+          ../../.build-venv/Scripts/python -m zipfile -c "../release/usbtrellis-helper-${{ steps.names.outputs.version }}-win64.zip" usbtrellis-helper/
+          cd ../release
+          cp ../tools/drive.py ../DEVICE_TEST_CHECKLIST.md .
+          find . -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
+          ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.names.outputs.artifact }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helper-exe-release-FAILED-diagnostics-${{ steps.names.outputs.short }}
+          path: |
+            release/smoke-test.json
+            release/licence-report.md
+            build/usbtrellis-helper/warn-usbtrellis-helper.txt
+            drive-run/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test-bundle:
+    name: helper exe TEST-ONLY fake-device bundle + frozen conformance (windows, py3.13)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Build and tools environments from the hash-pinned locks
+        run: |
+          python -m venv ../.build-venv
+          ../.build-venv/Scripts/python -m pip install --require-hashes --only-binary :all: --no-deps -r packaging/build.lock
+          python -m venv ../.tools-venv
+          ../.tools-venv/Scripts/python -m pip install --require-hashes --only-binary :all: --no-deps -r packaging/tools.lock
+      - name: Build TEST-ONLY bundle
+        run: |
+          ../.build-venv/Scripts/pyinstaller --clean --noconfirm --distpath dist-test --workpath build-test \
+            packaging/usbtrellis-helper-test.spec
+      - name: The release check must reject it (negative control)
+        run: |
+          cp -r dist-test/usbtrellis-helper-TEST-fakes ../negative
+          mv ../negative/usbtrellis-helper-TEST-fakes.exe ../negative/usbtrellis-helper.exe
+          touch ../negative/THIRD_PARTY_LICENSES.txt ../negative/SOURCE.txt ../negative/LICENSE
+          if ../.build-venv/Scripts/python packaging/check_release.py ../negative; then
+            echo "check_release.py accepted a test bundle"; exit 1
+          fi
+      - name: Process-level conformance tests against the frozen fake-device helper
+        env:
+          USBTRELLIS_FAKE_EXE: ${{ github.workspace }}\dist-test\usbtrellis-helper-TEST-fakes\usbtrellis-helper-TEST-fakes.exe
+        run: ../.tools-venv/Scripts/python -m pytest -q tests/test_process.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: usbtrellis-helper-TEST-ONLY-fakes-NOT-FOR-RELEASE-${{ github.sha }}
+          path: dist-test/usbtrellis-helper-TEST-fakes/
+          if-no-files-found: error
+          retention-days: 7

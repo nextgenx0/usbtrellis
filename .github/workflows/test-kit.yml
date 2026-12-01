@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Test kit: one artifact usbtrellis-test-kit-<sha10> that runs on a clean Windows 10 22H2 / 11 x64 PC with Apple
+# Devices or iTunes and nothing else (no Python, no VC++ redistributable, no administrator rights).
+#   helper: the helper release bundle (helper-exe.yml, reused as is; this is how pushes build it)
+#   kit:    freezes tools/drive.py and tools/usb_activate.py (onedir, from the hash-pinned build lock), fetches
+#           libusb0.dll pinned by packaging/libusb-win32.lock, assembles the kit, checks the frozen tools,
+#           smoke-tests run-tests.cmd --auto on this phone-less runner, then uploads the kit
+# Layout and steps: testkit/run-tests.cmd, testkit/START_HERE.txt.
+name: test-kit
+on:
+  push:
+  workflow_dispatch:
+  workflow_call:  # release.yml attaches the kit to a release
+permissions:
+  contents: read
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+jobs:
+  helper:
+    name: helper
+    uses: ./.github/workflows/helper-exe.yml
+
+  kit:
+    name: assemble and smoke-test the kit (windows, no phone)
+    needs: [helper]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"  # same as the helper bundle
+      - name: Names
+        id: names
+        run: |
+          short="${GITHUB_SHA::10}"
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          echo "artifact=usbtrellis-test-kit-$short" >> "$GITHUB_OUTPUT"
+          echo "K=$(cygpath -u "$GITHUB_WORKSPACE")/kit/usbtrellis-test-kit" >> "$GITHUB_ENV"
+          echo "PROBE=$(cygpath -u "$RUNNER_TEMP")/probe" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: usbtrellis-helper-win64-${{ steps.names.outputs.short }}
+          path: parts/helper
+      - name: Freeze the test console (tools/drive.py) and usb_activate from the hash-pinned build lock
+        run: |
+          python -m venv ../.build-venv
+          ../.build-venv/Scripts/python -m pip install --require-hashes --only-binary :all: --no-deps -r packaging/build.lock
+          ../.build-venv/Scripts/pyinstaller --clean --noconfirm --onedir --console --name drive --exclude-module symbolicator_server \
+            --distpath parts/console --workpath ../build-drive --specpath ../build-drive tools/drive.py
+          ls parts/console/drive
+          ../.build-venv/Scripts/pyinstaller --clean --noconfirm --onedir --console --name usb_activate --exclude-module symbolicator_server \
+            --distpath parts/usbact --workpath ../build-usbact --specpath ../build-usbact tools/usb_activate.py
+          ls parts/usbact/usb_activate
+      - name: libusb0.dll (x64) from the official libusb-win32 release, pinned by SHA-256 (packaging/libusb-win32.lock)
+        run: |
+          set -euo pipefail
+          lock=packaging/libusb-win32.lock
+          val() { sed -n "s/^$1=//p" "$lock" | tr -d '\r'; }
+          mkdir -p parts/libusb
+          curl -fsSL --retry 3 --retry-delay 5 -o parts/libusb/release.zip "$(val url)"
+          echo "$(val zip_sha256)  parts/libusb/release.zip" | sha256sum -c -
+          python - parts/libusb/release.zip "$(val member)" "$(val licence_member)" parts/libusb <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          open(sys.argv[4] + "/libusb0.dll", "wb").write(z.read(sys.argv[2]))
+          open(sys.argv[4] + "/libusb-win32-COPYING_LGPL.txt", "wb").write(z.read(sys.argv[3]))
+          PY
+          echo "$(val dll_sha256)  parts/libusb/libusb0.dll" | sha256sum -c -
+          echo "$(val licence_sha256)  parts/libusb/libusb-win32-COPYING_LGPL.txt" | sha256sum -c -
+          rm parts/libusb/release.zip
+      - name: Assemble the kit
+        env:
+          ARTIFACT: ${{ steps.names.outputs.artifact }}
+          SHORT: ${{ steps.names.outputs.short }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$K/helper" "$K/kit"
+          cp testkit/run-tests.cmd testkit/START_HERE.txt testkit/LICENCES.txt "$K/"
+          cp testkit/kit/* "$K/kit/"
+          python -m zipfile -e parts/helper/usbtrellis-helper-*-win64.zip "$K/helper/"
+          cp parts/helper/licence-report.md parts/helper/usbtrellis-helper-sbom.cdx.json parts/helper/DEVICE_TEST_CHECKLIST.md "$K/helper/"
+          cp -r parts/console/drive "$K/helper/console"
+          cp -r parts/usbact/usb_activate "$K/helper/usb-activate"
+          cp parts/libusb/libusb0.dll parts/libusb/libusb-win32-COPYING_LGPL.txt tools/THIRD_PARTY_NOTICES.md "$K/helper/usb-activate/"
+          git archive --format=zip --prefix=usbtrellis-source/ -o "$K/helper/usbtrellis-helper-source-$SHORT.zip" HEAD
+          printf 'Kit: %s\r\nCommit: %s\r\nBuilt: %s\r\n' "$ARTIFACT" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$K/kit/VERSION.txt"
+          for f in run-tests.cmd START_HERE.txt LICENCES.txt kit/kit.ps1 \
+                   helper/usbtrellis-helper/usbtrellis-helper.exe helper/usbtrellis-helper/LICENSE helper/usbtrellis-helper/SOURCE.txt \
+                   helper/usbtrellis-helper/THIRD_PARTY_LICENSES.txt helper/console/drive.exe helper/usb-activate/usb_activate.exe \
+                   helper/usb-activate/libusb0.dll helper/usb-activate/libusb-win32-COPYING_LGPL.txt \
+                   helper/usb-activate/THIRD_PARTY_NOTICES.md; do
+            test -s "$K/$f" || { echo "missing: $f"; exit 1; }
+          done
+          test "$(wc -l < "$K/START_HERE.txt")" -le 10
+          ../.build-venv/Scripts/python packaging/check_release.py --licence-only "$K"
+          test -s "$K/helper/usbtrellis-helper/_internal/pytun_pmd3/wintun/bin/amd64/LICENSE.txt"
+          grep -q 'Python Software Foundation' "$K/helper/usbtrellis-helper/THIRD_PARTY_LICENSES.txt"
+          python -c "import sys; d = open(sys.argv[1], 'rb').read(); assert d.count(b'\n') == d.count(b'\r\n'), 'run-tests.cmd needs CRLF'" "$K/run-tests.cmd"
+          (cd "$K" && find . -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          wc -l "$K/SHA256SUMS"
+          du -sh "$K"
+      - name: Frozen console finds the helper by itself and starts it in utility mode
+        run: |
+          mkdir -p "$PROBE" && cd "$PROBE"
+          printf '{"id":"devs","op":"devices.list","args":{"network":false}}\n:wait 15000 "re":"devs"\n:quit\n' > utility.txt
+          "$K/helper/console/drive.exe" --utility --script utility.txt | tee utility.out
+          grep -q '"mode":"utility"' utility.out
+          grep -q '"re":"devs","ok":true' utility.out
+          grep -q '\[wait\] seen "re":"devs"' utility.out
+          grep -q 'helper exited with 0' utility.out
+          grep -q 'usbtrellis-test-kit.helper.usbtrellis-helper.usbtrellis-helper\.exe --protocol 1 --utility' utility.out
+      - name: Frozen console in session mode with the kit's read-only script (no phone)
+        run: |
+          cd "$PROBE"
+          timeout 150 "$K/helper/console/drive.exe" --udid 00008110-000A1B2C3D4E5F60 --transport usb --debug \
+            --script "$K/kit/session-readonly.txt" | tee session.out
+          grep -q '"data_pipes":true' session.out
+          grep -q '"state":"waiting_device"' session.out
+          grep -q '"re":"info","ok":false' session.out
+          grep -q 'helper exited with 0' session.out
+      - name: Frozen usb_activate loads libusb0.dll and finds no phone (no libusb-win32 filter on this runner)
+        run: |
+          set -euo pipefail
+          cd "$PROBE"
+          U="$K/helper/usb-activate/usb_activate.exe"
+          run() { local out=$1 want=$2; shift 2; local code=0; timeout 120 "$U" "$@" > "$out" 2>&1 || code=$?; cat "$out"
+                  if [ "$code" -ne "$want" ]; then echo "usb_activate $*: exit $code, expected $want"; exit 1; fi; }
+          run usb-list.out 3 --list
+          grep -q "^libusb0.dll: .*sha256 $(sed -n 's/^dll_sha256=//p' "$GITHUB_WORKSPACE/packaging/libusb-win32.lock" | tr -d '\r')" usb-list.out
+          grep -q '^libusb0.dll loaded' usb-list.out
+          grep -q 'Apple devices visible through libusb0: 0 (phones: 0)' usb-list.out
+          grep -q 'libusb-win32 filter not present on this PC' usb-list.out
+          run usb-enable.out 3 --enable
+          grep -q 'Nothing was sent' usb-enable.out
+          if grep -q 'usb_control_msg\|Sending the' usb-enable.out; then echo "--enable went past the device check"; exit 1; fi
+          run usb-disable.out 3 --disable
+          run usb-nodll.out 4 --disable --dll "$PROBE/missing/libusb0.dll"
+          run usb-usage.out 2 --enable --disable
+          { echo '## usb_activate --list (no phone)'; echo '```'; cat usb-list.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Kit result parsers (Windows PowerShell 5.1) on recorded and made-up transcripts
+        run: |
+          set -euo pipefail
+          cd "$PROBE"
+          export KIT_PS="$(cygpath -w "$K/kit/kit.ps1")" KIT_SUMMARY="$(cygpath -w "$PROBE/parse-summary.txt")"
+          export CHECK_CMD="$(cygpath -w "$PROBE/check.cmd")"
+          kit() { powershell.exe -NoProfile -NonInteractive -Command '& ([scriptblock]::Create([IO.File]::ReadAllText($env:KIT_PS))) '"$1"; }
+          export CHECK_IN="$(cygpath -w "$PROBE/session.out")"
+          kit session
+          grep -q 'session: ready reached: no; last state: waiting_device' parse-summary.txt
+          grep -q 'device.info: error session.not_ready' parse-summary.txt
+          dev() { printf '%s\n' "     5 {\"v\":1,\"re\":\"devs\",\"ok\":true,\"result\":{\"devices\":[{\"udid\":\"00008110-000A1B2C3D4E5F60\",\"connections\":[\"usb\"],\"trusted\":true,\"developer_mode\":\"$1\",\"ios_version\":\"$2\",\"model\":\"iPhone16,1\",\"name\":\"Test’s iPhone\"}],\"partial\":false,\"errors\":[]}}" > fake.txt; }
+          export CHECK_IN="$(cygpath -w "$PROBE/fake.txt")"
+          dev on 18.1;  kit discover; cat check.cmd; grep -q 'DISC_VERDICT=ok' check.cmd; grep -q 'DISC_UDID=00008110-000A1B2C3D4E5F60' check.cmd
+          dev on 17.3;  kit discover; grep -q 'DISC_VERDICT=old_ios' check.cmd
+          dev off 17.4; kit discover; grep -q 'DISC_VERDICT=devmode_off' check.cmd
+          # Home press confirmed by the input counters (session.status before and after the press)
+          cat > home.txt <<'EOF'
+               10 {"v":1,"re":"status","ok":true,"result":{"mode":"session","input":{"count":0,"p50":null,"p95":null,"p99":null,"ops":{"touch":{"accepted":0,"applied":0,"failed":0},"keys":{"accepted":0,"applied":0,"failed":0},"button":{"accepted":0,"applied":0,"failed":0},"text":{"accepted":0,"applied":0,"failed":0}},"reports":{"touch":0,"keys":0,"button":0}}}}
+          >> {"op":"input.button","n":1,"epoch":1,"args":{"button":"home","action":"press"}}
+             3100 {"v":1,"re":"status2","ok":true,"result":{"mode":"session","input":{"count":0,"p50":null,"p95":null,"p99":null,"ops":{"touch":{"accepted":0,"applied":0,"failed":0},"keys":{"accepted":0,"applied":0,"failed":0},"button":{"accepted":1,"applied":1,"failed":0},"text":{"accepted":0,"applied":0,"failed":0}},"reports":{"touch":0,"keys":0,"button":2}}}}
+          EOF
+          export CHECK_IN="$(cygpath -w "$PROBE/home.txt")"
+          kit session
+          grep -q 'home press: sent, rejected: no, failed events: 0' parse-summary.txt
+          grep -q 'home press confirmed by the helper: yes (button actions accepted 1, applied 1, failed 0; button reports sent 2)' parse-summary.txt
+          # Step 1 (libusb0 route): usb_activate --list with and without a phone, request results
+          export CHECK_IN="$(cygpath -w "$PROBE/usb-list.out")"
+          kit usb-check; grep -q 'USB_PHONES=0' check.cmd
+          grep -q 'libusb-win32 filter not present on this PC: libusb0 sees no Apple phone' parse-summary.txt
+          cat > usblist.txt <<'EOF'
+          libusb0.dll loaded
+          usb_find_busses: 1, usb_find_devices: 3; devices visible through libusb0: 3
+          Apple devices visible through libusb0: 1 (phones: 1)
+            \\.\libusb0-0001--0x05ac-0x12a8  VID 05AC PID 12A8 bcdDevice 1704  bus bus-0  phone=yes  configurations 4
+              current configuration: 3
+          EOF
+          sed -i 's/^          //' usblist.txt
+          export CHECK_IN="$(cygpath -w "$PROBE/usblist.txt")"
+          kit usb-check; grep -q 'USB_PHONES=1' check.cmd
+          grep -q 'libusb0: dll loaded, sees 1 Apple phone(s) (3 device(s) in total)' parse-summary.txt
+          grep -q 'phone .* VID 05AC PID 12A8: current configuration: 3' parse-summary.txt
+          printf 'Phone: x\nusb_control_msg(0x40, 0x52, wValue 0, wIndex 2, no data, timeout 1000 ms) at 10:00:00\nresult: 0 after 12 ms\nusb_close: 0\n' > en.txt
+          export CHECK_IN="$(cygpath -w "$PROBE/en.txt")" CHECK_LABEL="enable request"
+          kit usb-result; grep -q 'enable request: returned 0 after 12 ms' parse-summary.txt
+          export CHECK_IN="$(cygpath -w "$PROBE/usb-enable.out")" CHECK_LABEL="disable request"
+          kit usb-result; grep -q 'disable request: not sent' parse-summary.txt
+          cat parse-summary.txt
+      - name: Smoke test, run-tests.cmd --auto from a copy in a folder with spaces and brackets
+        shell: cmd
+        run: |
+          xcopy /e /i /q "kit\usbtrellis-test-kit" "%RUNNER_TEMP%\kit smoke (copy)\usbtrellis test kit"
+          call "%RUNNER_TEMP%\kit smoke (copy)\usbtrellis test kit\run-tests.cmd" --auto
+      - name: Check the smoke results
+        run: |
+          set -euo pipefail
+          base="$(cygpath -u "$RUNNER_TEMP")/kit smoke (copy)/usbtrellis test kit/results"
+          ls -la "$base"
+          zip=$(ls "$base"/*.zip | head -1)
+          dir="${zip%.zip}"
+          cat "$dir/summary.txt"
+          python - "$zip" <<'EOF'
+          import sys, zipfile
+          names = set(zipfile.ZipFile(sys.argv[1]).namelist())
+          print(sorted(names))
+          for want in ("summary.txt", "0-system.txt", "1a-usb-list.txt", "2a-discovery.txt"):
+              assert want in names, want
+          EOF
+          s="$dir/summary.txt"
+          grep -q 'Mode: automatic' "$s"
+          grep -Eq '^0  system report +OK ' "$s"
+          grep -Eq '^1a usb_activate --list +OK +exit=3 ' "$s"
+          grep -q 'libusb-win32 filter not present on this PC: libusb0 sees no Apple phone' "$s"
+          grep -Eq '^1b usb_activate --enable +SKIPPED +\(libusb-win32 filter not present on this PC\)' "$s"
+          if grep -Eq '^1c ' "$s"; then echo "step 1 went past the skip"; exit 1; fi
+          grep -Eq '^2a helper devices.list \(utility\) +OK ' "$s"
+          grep -q 'helper 0.1.0 started in utility mode' "$s"
+          grep -q 'PHONE: none' "$s"
+          grep -Eq '^2b helper session +SKIPPED +\(no phone found\)' "$s"
+          if grep -Eq 'TIMEOUT|NOT-RUN' "$s"; then echo "a step timed out or did not start"; exit 1; fi
+          grep -q '"mode":"utility"' "$dir/2a-discovery.txt"
+          grep -q 'helper exited with 0' "$dir/2a-discovery.txt"
+          grep -q 'CurrentBuild' "$dir/0-system.txt"
+          grep -q 'Apple Mobile Device Service' "$dir/0-system.txt"
+          grep -q 'Processes whose name contains apple' "$dir/0-system.txt"
+          grep -q 'libusb0.dll loaded' "$dir/1a-usb-list.txt"
+          { echo '## Smoke test summary (no phone)'; echo '```'; cat "$s"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Kit is unchanged by the checks
+        run: |
+          cd "$K"
+          test ! -e results
+          sha256sum -c --quiet SHA256SUMS
+          echo "kit: $(du -sh . | cut -f1), $(find . -type f | wc -l) files" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.names.outputs.artifact }}
+          path: kit/usbtrellis-test-kit/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Smoke results and console logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: usbtrellis-test-kit-ci-smoke-${{ steps.names.outputs.short }}
+          path: |
+            ${{ runner.temp }}/kit smoke (copy)/usbtrellis test kit/results/
+            ${{ runner.temp }}/probe/
+          if-no-files-found: ignore
+          retention-days: 7

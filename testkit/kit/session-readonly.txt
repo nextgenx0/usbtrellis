@@ -1,0 +1,11 @@
+# Step 2b (read-only): start a session with the phone and ask the questions that change nothing on it.
+:wait 60000 "state":"ready" "state":"needs_user" "state":"stopped"
+{"id":"status","op":"session.status","args":{}}
+:wait 5000 "re":"status"
+{"id":"ddi","op":"ddi.status","args":{}}
+:wait 30000 "re":"ddi"
+{"id":"info","op":"device.info","args":{}}
+:wait 12000 "re":"info"
+{"id":"display","op":"display.info","args":{}}
+:wait 7000 "re":"display"
+:quit

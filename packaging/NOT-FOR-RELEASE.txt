@@ -1,0 +1,3 @@
+This is the TEST-ONLY build of the usbtrellis helper. It talks to a simulated (fake) phone, never to a real
+device, and exists only so CI can run the conformance tests against frozen code. Do not ship, install or test
+with it. The release build is the "usbtrellis-helper-win64-..." artifact.

@@ -1,0 +1,31 @@
+usbtrellis test kit - licences
+
+helper\usbtrellis-helper\  (the helper)
+    Copyright (c) 2026 usbtrellis contributors. GPL-3.0-or-later: helper\usbtrellis-helper\LICENSE.
+    Bundled third-party components and their licences: helper\usbtrellis-helper\THIRD_PARTY_LICENSES.txt,
+    summarised in helper\licence-report.md, listed in helper\usbtrellis-helper-sbom.cdx.json.
+    Corresponding source: helper\usbtrellis-helper-source-<commit>.zip (see helper\usbtrellis-helper\SOURCE.txt).
+
+helper\console\  (the test console, drive.exe)
+    tools/drive.py, Copyright (c) 2026 usbtrellis contributors, GPL-3.0-or-later (same LICENSE), frozen into a
+    program folder with PyInstaller (bootloader: GPL-2.0-or-later with the PyInstaller bootloader exception) and
+    CPython (PSF License; its licence text is in helper\usbtrellis-helper\THIRD_PARTY_LICENSES.txt, same Python
+    version). Its source, the build workflow and the hash-pinned build lock are in the same source zip.
+
+helper\usb-activate\  (usb_activate.exe, the libusb-win32 switch test in step 1)
+    tools/usb_activate.py, Copyright (c) 2026 usbtrellis contributors, GPL-3.0-or-later (same LICENSE), frozen like
+    drive.exe. It loads libusb0.dll at run time: libusb-win32 1.4.0.2, unmodified official x64 build, GNU LGPL (the
+    release's licence text is helper\usb-activate\libusb-win32-COPYING_LGPL.txt). Notices, source location and
+    hashes: helper\usb-activate\THIRD_PARTY_NOTICES.md. The libusb-win32 kernel driver (libusb0.sys, GPL) is NOT
+    included or installed by this kit; step 1 only works if another program installed it on this PC earlier.
+
+run-tests.cmd, kit\
+    Copyright (c) 2026 usbtrellis contributors, GPL-3.0-or-later (same LICENSE). Scripts that run the programs
+    above; included in the source zip.
+
+If you received this kit without the source zip, whoever gave you the kit must provide the corresponding source of
+the GPL and LGPL parts on request for at least three years from the date you received it. The source of every
+release is also attached to the release on the project's GitHub page.
+
+usbtrellis is an independent open-source project and is not affiliated with, endorsed or sponsored by Apple Inc.
+iPhone, iPad, iOS and iTunes are trademarks of Apple Inc.

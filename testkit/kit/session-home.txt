@@ -1,0 +1,15 @@
+# Step 2b with the user's consent: the read-only questions, then one Home button press (epoch 1 = first ready).
+:wait 60000 "state":"ready" "state":"needs_user" "state":"stopped"
+{"id":"status","op":"session.status","args":{}}
+:wait 5000 "re":"status"
+{"id":"ddi","op":"ddi.status","args":{}}
+:wait 30000 "re":"ddi"
+{"id":"info","op":"device.info","args":{}}
+:wait 12000 "re":"info"
+{"id":"display","op":"display.info","args":{}}
+:wait 7000 "re":"display"
+{"op":"input.button","n":1,"epoch":1,"args":{"button":"home","action":"press"}}
+:sleep 3000
+{"id":"status2","op":"session.status","args":{}}
+:wait 5000 "re":"status2"
+:quit

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Input for build.lock: the helper's runtime dependency and the build toolchain for the Windows onedir build.
+# pymobiledevice3 stays at exactly 11.67.2 until the adapters are re-verified (README). Regenerate: see BUILD.md.
+pymobiledevice3==11.67.2
+pyinstaller==6.22.3

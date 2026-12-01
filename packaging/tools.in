@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Input for tools.lock: CI-only tools that never enter the bundle (frozen conformance tests, SBOM schema check).
+pytest==9.2.0
+cyclonedx-python-lib[json-validation]==11.14.0

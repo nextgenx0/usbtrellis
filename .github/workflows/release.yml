@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Release: on a tag vX.Y.Z (matching version in pyproject.toml), build the helper bundle and the test kit (test-kit.yml,
+# which reuses helper-exe.yml), then create a DRAFT GitHub release with the Windows bundle, the test kit, the SBOM,
+# the licence report, the corresponding source zip and SHA256SUMS. A maintainer reviews and publishes the draft.
+# Needs no secrets: only the workflow's own GITHUB_TOKEN.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: build
+    uses: ./.github/workflows/test-kit.yml
+
+  publish:
+    name: draft release
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Names
+        id: names
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          short="${GITHUB_SHA::10}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "$tag" != "v$version" ]; then echo "tag $tag does not match pyproject.toml version $version"; exit 1; fi
+          else
+            tag="v$version-dev.$short"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: usbtrellis-helper-win64-${{ steps.names.outputs.short }}
+          path: parts/helper
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: usbtrellis-test-kit-${{ steps.names.outputs.short }}
+          path: parts/kit/usbtrellis-test-kit
+      - name: Assets and SHA256SUMS
+        env:
+          VERSION: ${{ steps.names.outputs.version }}
+          TAG: ${{ steps.names.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd parts/helper && sha256sum -c SHA256SUMS)
+          (cd parts/kit/usbtrellis-test-kit && sha256sum -c --quiet SHA256SUMS)
+          mkdir assets
+          cp "parts/helper/usbtrellis-helper-$VERSION-win64.zip" parts/helper/usbtrellis-helper-sbom.cdx.json \
+             parts/helper/licence-report.md assets/
+          (cd parts/kit && python3 -m zipfile -c "../../assets/usbtrellis-test-kit-$VERSION-win64.zip" usbtrellis-test-kit/)
+          git archive --format=zip --prefix="usbtrellis-$VERSION/" -o "assets/usbtrellis-$VERSION-source.zip" HEAD
+          cd assets
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.names.outputs.tag }}
+          VERSION: ${{ steps.names.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          usbtrellis $VERSION, built from commit $GITHUB_SHA.
+
+          - usbtrellis-helper-$VERSION-win64.zip: the helper for Windows x64 (onedir bundle; LICENSE, THIRD_PARTY_LICENSES.txt and SOURCE.txt inside).
+          - usbtrellis-test-kit-$VERSION-win64.zip: the test kit (helper, test console, usb_activate with libusb0.dll); start with START_HERE.txt.
+          - usbtrellis-$VERSION-source.zip: the complete corresponding source.
+          - usbtrellis-helper-sbom.cdx.json, licence-report.md: CycloneDX SBOM and licence report of the bundle.
+          - SHA256SUMS: checksums of all of the above.
+
+          Not affiliated with Apple Inc.
+          EOF
+          gh release create "$TAG" assets/* --draft --title "usbtrellis $VERSION" --notes-file notes.md --target "$GITHUB_SHA"

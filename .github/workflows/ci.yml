@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# Fake-device test suite (no phone needed) on Linux and Windows.
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stress:
+        description: "Also repeat the timing-sensitive tests many times (opt-in)"
+        type: boolean
+        default: false
+      repeat:
+        description: "Repetitions for the stress job"
+        type: string
+        default: "30"
+permissions:
+  contents: read
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13"]
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install -e ".[test]"
+      - name: Test
+        run: python -m pytest -q
+  # Opt-in (workflow_dispatch with stress=true): repeats the timing-sensitive protocol tests.
+  stress:
+    if: ${{ inputs.stress }}
+    name: stress (fuzz and writer, ubuntu py3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[test]"
+      - name: Repeat
+        shell: bash
+        env:
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          for i in $(seq 1 "$REPEAT"); do
+            python -m pytest -q -p no:cacheprovider --durations=1 tests/test_protocol.py -k "fuzz or writer" | tail -3 || exit 1
+          done

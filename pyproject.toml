@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+[project]
+name = "usbtrellis-helper"
+version = "0.1.0"
+description = "usbtrellis helper (protocol v1)"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.12"
+dependencies = ["pymobiledevice3==11.67.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+usbtrellis-helper = "usbtrellis.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.setuptools.packages.find]
+include = ["usbtrellis*"]

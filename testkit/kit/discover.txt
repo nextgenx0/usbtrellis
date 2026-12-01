@@ -1,0 +1,4 @@
+# Step 2a (read-only): which phones Apple's service sees. The console adds "v" and sends session.hello first.
+{"id":"devs","op":"devices.list","args":{"network":false}}
+:wait 15000 "re":"devs"
+:quit

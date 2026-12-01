@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 usbtrellis contributors
+# libusb-win32 user library for tools/usb_activate.py. Only libusb0.dll (x64) is taken from
+# the official release; it is loaded at run time with ctypes. libusb0.sys, the INF, the catalog and the filter
+# installer are NOT shipped or installed. test-kit.yml downloads the zip, checks both hashes and copies the DLL into
+# the kit's helper\usb-activate\ folder. Read 2026-12-01 from the release page
+# https://github.com/mcuee/libusb-win32/releases/tag/release_1.4.0.2 (published 2026-01-09; the zip's SHA-256 below
+# matches the digest GitHub shows for the asset).
+# Licence (installer_license.txt in the zip): "Driver: GNU General Public License (GPL); Library, Test Files,
+# Installer: GNU Lesser General Public License (LGPL)". The library's source headers say LGPL "version 2 of the
+# License, or (at your option) any later version"; the zip ships the LGPL version 3 text (COPYING_LGPL.txt).
+# Notices: tools/THIRD_PARTY_NOTICES.md. Source of this exact release: tag release_1.4.0.2, commit
+# 0987f983a89e5e60d3c2db2af46564239c1b0d37 of https://github.com/mcuee/libusb-win32.
+version=1.4.0.2
+url=https://github.com/mcuee/libusb-win32/releases/download/release_1.4.0.2/libusb-win32-bin-1.4.0.2.zip
+zip_sha256=00004c92cdb99be36e17fb2377165eb97e63b48ba895bfc04a642ea9c3e26d94
+member=libusb-win32-bin-1.4.0.2/bin/amd64/libusb0.dll
+dll_sha256=0cd18719d5701e9cc642fc93a83f13830931d6f29f664fedbdf212bcb7c349bd
+licence_member=libusb-win32-bin-1.4.0.2/COPYING_LGPL.txt
+licence_sha256=da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768
+source=https://github.com/mcuee/libusb-win32/tree/release_1.4.0.2
+source_commit=0987f983a89e5e60d3c2db2af46564239c1b0d37
