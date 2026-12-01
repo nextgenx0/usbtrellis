@@ -15,6 +15,7 @@ with; 3.12 also works). Run every command from the repository root.
 | `usbtrellis-helper-test.spec`, `entry_fake.py`, `rthook_test_bundle.py`, `NOT-FOR-RELEASE.txt` | TEST-ONLY bundle wired to the fake device; never released |
 | `bundle_report.py` | CycloneDX 1.5 SBOM, licence report, `THIRD_PARTY_LICENSES.txt`, `SOURCE.txt`, `LICENSE` into the bundle |
 | `validate_sbom.py` | checks the SBOM against the official CycloneDX 1.5 schema |
+| `fetch_libusb0.py` | downloads `libusb0.dll` and its LGPL text pinned by `libusb-win32.lock` (helper bundle and test kit) |
 | `check_release.py` | reads the built executable's embedded archives and the folder; fails on test/fake/pytest content |
 | `smoke_test.py` | start-up, hello, ping latency, no-device state, sockets, shutdown and exit codes of the built exe |
 
@@ -41,7 +42,9 @@ with; 3.12 also works). Run every command from the repository root.
    runtime, to Wintun or to the PyInstaller bootloader/run-time hooks; only components with files in the bundle are listed.
    The script exits 1 when a licence is known to be GPL-incompatible or a file cannot be attributed. Licences it
    cannot classify are listed under "manual review" (see "Licence findings" below).
-4. Release check: `..\.build-venv\Scripts\python packaging\check_release.py dist\usbtrellis-helper`.
+4. libusb-win32 for the USB relay: `..\.build-venv\Scripts\python packaging\fetch_libusb0.py dist\usbtrellis-helper`
+   and `copy tools\THIRD_PARTY_NOTICES.md dist\usbtrellis-helper\THIRD_PARTY_NOTICES-libusb-win32.md`.
+   Release check: `..\.build-venv\Scripts\python packaging\check_release.py dist\usbtrellis-helper`.
 5. Smoke test: `..\.build-venv\Scripts\python packaging\smoke_test.py dist\usbtrellis-helper\usbtrellis-helper.exe --json out\smoke-test.json`.
    On a PC without Apple's service it expects `waiting_device` with `transport.usbmux_unavailable`; with Apple
    Devices installed and no phone attached, `device.not_found`.

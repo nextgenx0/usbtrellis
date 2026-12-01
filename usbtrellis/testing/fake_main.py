@@ -14,12 +14,16 @@ import sys
 from ..cli import EXIT_STARTUP, EXIT_USAGE, _fatal, build_parser, setup_logging
 from ..platform_io import fd_from_inherited, make_non_inheritable, set_binary
 from ..server import Helper
+from ..usb.relay import UsbAccess
 from .fakes import FakeConnector, FakeDevice
+from .fakeusb import FakeLibusb0
 
 
 def main() -> int:
     parser = build_parser()
     parser.add_argument("--fake-unresponsive", action="store_true", help="device never answers")
+    parser.add_argument("--fake-usb", metavar="SCENARIO.json",
+                        help="direct USB access through the scripted libusb0 stand-in (usbtrellis.testing.fakeusb)")
     try:
         ns = parser.parse_args()
     except SystemExit:
@@ -40,7 +44,9 @@ def main() -> int:
         device.faults.set("open_link", hang=True)
     helper = Helper(mode="utility" if ns.utility else "session", udid=ns.udid, transport=ns.transport,
                     stdin_fd=0, stdout_fd=1, data_in_fd=data_in, data_out_fd=data_out,
-                    connector=FakeConnector(device))
+                    connector=FakeConnector(device),
+                    usb=UsbAccess((lambda: FakeLibusb0.from_file(ns.fake_usb)) if ns.fake_usb else None,
+                                  unavailable="started without --fake-usb"))
     return asyncio.run(helper.run())
 
 

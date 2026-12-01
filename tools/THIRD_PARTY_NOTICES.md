@@ -1,20 +1,23 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (c) 2026 usbtrellis contributors -->
-# Third-party notices for tools/
+# Third-party notices for libusb-win32 and tools/
 
 `drive.py` and `usb_activate.py` are GPL-3.0-or-later (`LICENSE`). When frozen for the test kit they
 also contain CPython and the PyInstaller bootloader (see `testkit/LICENCES.txt`). This file covers what else they use.
+The helper's USB relay (`usbtrellis/usb/`) uses the same `libusb0.dll`; the Windows helper bundle ships this file
+as `THIRD_PARTY_NOTICES-libusb-win32.md` next to `usbtrellis-helper.exe`, `libusb0.dll` and
+`libusb-win32-COPYING_LGPL.txt`.
 
-## libusb-win32 1.4.0.2: libusb0.dll (used by usb_activate.py)
+## libusb-win32 1.4.0.2: libusb0.dll (used by usb_activate.py and the helper's USB relay)
 
 - Project: https://github.com/mcuee/libusb-win32 (maintainers Peter Dons Tychsen, Xiaofan Chen).
 - Shipped: only `libusb0.dll` (x64), unmodified, from the official release asset
   https://github.com/mcuee/libusb-win32/releases/download/release_1.4.0.2/libusb-win32-bin-1.4.0.2.zip, member
-  `bin/amd64/libusb0.dll`. Hashes: `packaging/libusb-win32.lock`. `usb_activate` loads it at run time
-  (ctypes, by absolute path); it is not compiled or linked into anything, and it can be replaced by another build
-  with `usb_activate --dll PATH`.
+  `bin/amd64/libusb0.dll`. Hashes: `packaging/libusb-win32.lock`. `usb_activate` and the helper load it at run
+  time (ctypes, by absolute path); it is not compiled or linked into anything, and it can be replaced by another
+  build (`usb_activate --dll PATH`; for the helper, replace the file next to `usbtrellis-helper.exe`).
 - Not shipped and not installed: the kernel driver `libusb0.sys` (GPL), its INF/catalog and the filter installer.
-  `usb_activate` only works where some other program has already attached `libusb0.sys` to the phone.
+  `usb_activate` and the relay only work where some other program has already attached `libusb0.sys` to the phone.
 - Corresponding source of this release: tag `release_1.4.0.2`, commit 0987f983a89e5e60d3c2db2af46564239c1b0d37,
   https://github.com/mcuee/libusb-win32/tree/release_1.4.0.2. Whoever gave you the kit must also provide it
   on request for at least three years from the date you received the kit.
@@ -209,5 +212,7 @@ Library.
 
 - https://github.com/danielpaulus/quicktime_video_hack, commit d81396e2e7758d98c2a594853b64f98b54a8a871, MIT
   licence, Copyright (c) 2019 danielpaulus.
-- `usb_activate.py` sends the capture enable/disable control request whose values (0x40, 0x52, wValue 0, wIndex 2 or
-  0, no data) are documented in its `screencapture/activator.go`. No code from it is included.
+- `usb_activate.py` and the helper's `usb.activate` send the capture enable/disable control request whose values
+  (0x40, 0x52, wValue 0, wIndex 2 or 0, no data) are documented in its `screencapture/activator.go`; the relay's
+  default interface class/subclass (0xFF/0x2A) comes from its `screencapture/usbadapter.go`. No code from it is
+  included.

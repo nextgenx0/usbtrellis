@@ -86,12 +86,14 @@ deadline on every progress message; `cap_ms` in args (optional) bounds the total
 
 | Lane | Concurrency | Queue | Ops |
 |---|---|---|---|
-| inline | - | - | `ping`, `cancel`, `session.hello`, `session.status` (answered on the reader path) |
+| inline | - | - | `ping`, `cancel`, `session.hello`, `session.status`, `usb.relay.close` (answered on the reader path) |
 | control | 2 | 8 | `devices.list`, `wifi.*`, `devmode.reveal`, `ddi.*` |
 | text | 1 | 4 | `text.enter` |
 | files | 3 | 32 | `fs.*`, `crash.collect` |
 | apps | 2 | 8 | `apps.*` |
 | logs | 1 | 4 | `logs.start`, `logs.stop` |
+| usb | 2 | 8 | `usb.list`, `usb.activate` |
+| relay | 4 | 0 | `usb.relay` (no queue: a fifth relay gets `busy` at once) |
 | info | 2 | 16 | `device.*`, `display.info`, `location.*`, `screen.*` |
 | close | 1 | 1 | `session.close` (own lane so a full control lane cannot block shutdown) |
 
@@ -102,7 +104,7 @@ A full queue answers `busy` (retryable) at once. Input messages bypass the lanes
 | Op | Lane | Deadline | Needs | Args | Result |
 |---|---|---|---|---|---|
 | `ping` | inline | 2 s | - | - | `{"t"}` |
-| `session.status` | inline | 2 s | - | - | `{"mode","lanes","inflight","log_dropped","input","session"?}`; `input` see "Input counters" |
+| `session.status` | inline | 2 s | - | - | `{"mode","lanes","inflight","log_dropped","input","usb","session"?}`; `input` see "Input counters", `usb` see "USB bulk relay" |
 | `session.close` | close | 2 s | - | - | `{}`; then all input released and exit 0 |
 | `text.enter` | text | 15 s | ready | `text` (<= 64 KiB UTF-8), `method` `type`/`paste`/`auto`, `restore_clipboard` bool | `{"method_used","chars","restored"?,"focused":null}` |
 | `display.info` | info | 5 s | ready | `subscribe` bool? | `{"displays":[...],"active","interface_orientation"}` |
@@ -132,10 +134,17 @@ A full queue answers `busy` (retryable) at once. Input messages bypass the lanes
 | `location.set` | info | 10 s | ready | `latitude`, `longitude` | `{"set":true}` |
 | `location.clear` | info | 10 s | ready | - | `{"cleared":true}` |
 | `screen.start`, `screen.stop` | info | 15 s | ready | - | always `unsupported` in this version |
-| `devices.list` | control | 10 s | - (also utility mode) | `network` bool (default true: adds a <= 3 s Bonjour browse) | `{"devices","partial","errors"}` |
+| `devices.list` | control | 10 s | - (also utility mode) | `network` bool (default true: adds a <= 3 s Bonjour browse); `wait_for` UDID?, `wait_ms` 0-60000 (default 0) | `{"devices","partial","errors"}`; with `wait_for` also `"found"`, `"waited_ms"` |
+| `usb.list` | usb | 20 s | - (also utility mode) | `class`, `subclass`, `protocol` (0-255, default 255/42/255) | see "USB bulk relay" |
+| `usb.activate` | usb | 45 s | - (also utility mode) | `enable` bool, `udid`?, `device`?, `wait_ms` 0-30000 (default 15000), `class`/`subclass`/`protocol` | see "USB bulk relay" |
+| `usb.relay` | relay | 6 h | - (also utility mode), data pipes | see "USB bulk relay" | `{"reason", counters}` when it ends |
+| `usb.relay.close` | inline | 2 s | - | `relay` (the `usb.relay` request id) | `{"found":bool}` |
 
 "Needs": `ready` = session state `ready` (else `session.not_ready`); `lockdown` = a lockdown connection exists (states
-`needs_user`, `preparing`, `ready`). In utility mode only `devices.list` and the inline ops exist.
+`needs_user`, `preparing`, `ready`). In utility mode only `devices.list`, the `usb.*` ops and the inline ops exist.
+
+`devices.list` with `wait_for`: lists again every second until a device with that UDID (compared without dashes and
+case; `"*"`: any device) is listed or `wait_ms` has passed; give a `deadline_ms` larger than `wait_ms`.
 
 `root` is `media` (default) or `crash`. Builds without symbolicator-server (the Windows bundle and the test kit;
 see the README) cannot load pymobiledevice3's crash report module: there `crash.collect` and every op on the
@@ -224,6 +233,106 @@ stream id in the request args; the helper grants credit in progress messages (`c
 bytes the host may have sent). Sending past the credit, a wrong offset, or an unknown stream fails the request with
 `data.flow_violation`. A stream ends with a frame carrying END (data-out: also ERROR on failure).
 
+
+## USB bulk relay
+
+Direct USB access that does not use Apple's service, for clients that speak a device protocol themselves (for example
+the screen-capture protocol documented by [quicktime_video_hack](https://github.com/danielpaulus/quicktime_video_hack)).
+The helper only moves bytes: it does not parse, change or produce anything on the relayed interface. It works in
+utility mode (`--utility` with `--data-in`/`--data-out`), so it does not need Apple's service to see the phone,
+and in session mode independently of the device session. Hello `capabilities` contain `"usb"`.
+
+Access goes through libusb-win32's `libusb0.dll` (LGPL, loaded at run time from the helper's own folder; frozen
+builds ship it next to the executable, from source it is looked up in the repository root). It works only where the
+libusb-win32 kernel driver is already attached to the phone, for example as a filter driver installed earlier on the
+composite device; the helper installs nothing. On other platforms, or without the DLL, every `usb.*` op answers
+`usb.unavailable`. The helper never resets a device and never sets an alternate setting; it changes the
+configuration only on request (`configure`, below). Every library call except the transfers has a time limit
+(15 s for enumeration, 5 s otherwise); a call that does not return makes `usb.*` answer `usb.unavailable` until the
+helper is restarted. Transfers use the library's own timeouts (bulk OUT 1 s; queued bulk-IN reads are polled every
+100 ms).
+
+Phones are Apple devices (vendor 0x05AC) with product id 0x12xx. A request picks one with `udid` (compared with
+the USB serial number without dashes and case), `device` (the libusb0 name from `usb.list`), both, or neither when
+exactly one phone is visible; no match is `device.not_found`, several are `usb.ambiguous`.
+
+**`usb.list`** result: `{"devices":[DEV,...],"library":{"path","sha256"}}` with one `DEV` per Apple device:
+`{"device","bus","vid","pid","bcd_device","phone","serial","configuration","configurations","descriptors",
+"open_failed","interface","relay"}`. For phones the helper opens the device briefly to read the serial number and
+the current configuration (GET_CONFIGURATION); nothing is claimed or changed. `descriptors` says whether libusb0's
+configuration descriptors could be read; `interface` is the first interface of the current configuration whose class,
+subclass and protocol match the request (default 0xFF/0x2A/0xFF, the screen-capture interface) and that has a bulk IN
+and a bulk OUT endpoint: `{"interface","ep_in","ep_out","max_packet_in","max_packet_out"}`, else null. `relay` is the
+id of an open relay on that phone, else null.
+
+**`usb.activate`** sends the screen-capture mode request documented by quicktime_video_hack (vendor control
+transfer to the device: bmRequestType 0x40, bRequest 0x52, wValue 0, wIndex 2 to enable / 0 to disable, no data,
+1 s timeout). The phone then leaves the bus and comes back in the other configuration. With `wait_ms` > 0 the helper
+lists again every 250 ms until the same phone (same serial number) is back with (enable) or without (disable) a
+matching interface. Result: `{"device","serial","enable","rc","accepted","took_ms","reappeared","after_ms"?,
+"configuration"?,"interface"?}`; `rc` is the library's return value, `accepted` is `rc >= 0`; a negative `rc` is
+not an error because the phone sometimes switches anyway (quicktime_video_hack); `reappeared` is null without
+waiting. Errors: `device.not_found`, `usb.ambiguous`, `usb.open_failed` (nothing was sent), `usb.busy` (a relay is
+open on that phone).
+
+**`usb.relay`** args:
+
+| Arg | Default | Meaning |
+|---|---|---|
+| `udid`, `device` | - | the phone (see above) |
+| `class`, `subclass`, `protocol` | 255, 42, 255 | the interface to claim, searched in the current configuration |
+| `interface`, `ep_in`, `ep_out` | - | instead of the search: interface number and endpoints (0x81-0x8F, 0x01-0x0F); all three or none |
+| `out_stream` | none | data-in stream id the client will send bulk OUT bytes on; without it nothing can be written |
+| `out_window` | 1048576 | bulk OUT credit window in bytes (4096-67108864) |
+| `read_size` | 262144 | bytes per queued bulk-IN read (512-1048576) |
+| `reads` | 4 | bulk-IN reads kept queued (1-16) |
+| `clear_halt` | false | CLEAR_FEATURE(ENDPOINT_HALT) on both endpoints after claiming (USB 2.0 9.4.1) |
+| `configure` | `never` | `if_unconfigured`: if claiming fails, select the configuration the phone already reports (from GET_CONFIGURATION), then claim again; never any other value |
+
+The helper claims the interface, queues `reads` asynchronous bulk-IN reads of `read_size` bytes and answers with a
+first progress message: `{"relay","stream","device","serial","configuration","interface","ep_in","ep_out",
+"max_packet_in","max_packet_out","notes","out_stream"?,"credit"?}`. `stream` is the data-out stream id; `notes`
+records what `clear_halt`/`configure` did. Then:
+
+- **Bulk IN:** each completed read with data becomes one data-out frame on `stream` (offset = bytes so far,
+  payload = exactly the bytes the device sent in that transfer, at most `read_size`). Zero-length transfers are
+  counted, not sent. The read is queued again before the frame is handed on. When the data-out pipe has 8 MiB
+  waiting, the helper stops taking transfers until it drains (the phone is then held off by USB flow control).
+- **Bulk OUT:** each data-in frame on `out_stream` with a payload becomes one bulk OUT transfer of exactly those
+  bytes, in order. Credit works as for other data-in streams: `credit` in progress messages
+  (`{"stream":out_stream,"credit":N}`) is the cumulative number of bytes the client may have sent; the helper keeps it
+  about `out_window` ahead of what has been written to the device. Sending beyond it, a wrong offset or an ERROR
+  frame ends the relay with `data.flow_violation` (or the ERROR frame's code).
+- **End:** the relay ends, releases the interface and closes its handle when the client sends `usb.relay.close`
+  (result `reason: "closed"`), sends an END frame on `out_stream` (`"host_end"`), cancels the request
+  (`cancelled`), when the helper shuts down (stdin EOF or `session.close`: `"session_end"`), when the device is lost
+  (`transport.lost`: a bulk transfer failed other than by timing out), when a bulk OUT transfer times out (`usb.io`),
+  or when its deadline passes (6 h unless `deadline_ms` says otherwise). The data-out stream then gets an END frame
+  (with ERROR and the error code when the relay failed). The final response carries the counters below (on errors in
+  `details.stats`).
+
+Errors when opening: `usb.no_interface` (no matching interface in the current configuration, for example because
+the capture mode is off; `details.configuration`, `details.descriptors`), `usb.busy` (a relay is already open on the
+phone), `usb.open_failed`, `usb.claim_failed` (`details.rc`; the interface is held by another driver or program, or
+libusb0 has no configuration for the device), `usb.io`, `data.unavailable` (no data pipes).
+
+Counters (in the final result, and for every open relay in `session.status` under `usb.relays`):
+
+```json
+{"relay": "r5", "device": "\\\\.\\libusb0-0001--0x05ac-0x12a8", "serial": "...", "interface": 2, "ep_in": 134,
+ "ep_out": 5, "max_packet_in": 512, "max_packet_out": 512, "read_size": 262144, "reads": 4, "uptime_ms": 3012,
+ "in": {"bytes": 1048576, "transfers": 40, "zero_length": 0, "mb_per_s": 41.2, "mb_per_s_last_1s": 40.8,
+        "blocked_ms": 0},
+ "out": {"bytes": 512, "transfers": 6, "errors": 0},
+ "latency_ms": {"count": 40, "p50": 0.11, "p99": 0.4, "max": 0.9},
+ "first_in": [{"len": 4, "hex": "...", "t_ms": 12}], "notes": {}}
+```
+
+`mb_per_s` is the average from the first to the last bulk-IN transfer, `mb_per_s_last_1s` the bytes of the last
+second (0 when nothing arrived for a second); `blocked_ms` is time the reader waited for the data-out pipe;
+`latency_ms` is from a bulk-IN completion to its frame having been written to the data-out pipe (last 20,000
+transfers); `first_in` holds length, first 16 bytes (hex) and time since the open of the first 8 transfers.
+
 ## Events
 
 | Event | Data |
@@ -279,10 +388,17 @@ services, input), `ready`, `reconnecting`, `stopped`. `needs_user` reasons: `unl
 | `data.length_mismatch` | received byte count differs from the declared `length` |
 | `data.flow_violation` | data-in frame beyond the credit, at a wrong offset, or for an unknown stream |
 | `fs.link_outside_root` | a symbolic link on the device points outside the root |
+| `usb.unavailable` | `libusb0.dll` is missing or could not be loaded, this is not Windows, or a library call did not return |
+| `usb.ambiguous` | several phones match the request |
+| `usb.open_failed` | libusb0 could not open the phone |
+| `usb.claim_failed` | the interface could not be claimed |
+| `usb.no_interface` | no matching interface in the phone's current configuration |
+| `usb.busy` | a relay is already open on the phone |
+| `usb.io` | a USB transfer failed without the phone being lost (bulk OUT timeout, queueing a read) |
 
 Retryable: `busy`, `timeout`, `session.not_ready`, `session.changed`, `transport.lost`,
 `transport.usbmux_unavailable`, `device.locked`, `device.not_found`, `wifi.not_discoverable`, `media.camera_in_use`,
-`fs.io`.
+`fs.io`, `usb.busy`.
 
 ## Windows names (`names: "windows"`)
 

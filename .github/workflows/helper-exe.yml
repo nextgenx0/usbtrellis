@@ -55,6 +55,10 @@ jobs:
             --report release/licence-report.md --commit "$GITHUB_SHA"
           ../.tools-venv/Scripts/python packaging/validate_sbom.py release/usbtrellis-helper-sbom.cdx.json
           cat release/licence-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: libusb0.dll (x64) for the USB relay, from the official libusb-win32 release pinned by SHA-256
+        run: |
+          ../.build-venv/Scripts/python packaging/fetch_libusb0.py dist/usbtrellis-helper
+          cp tools/THIRD_PARTY_NOTICES.md dist/usbtrellis-helper/THIRD_PARTY_NOTICES-libusb-win32.md
       - name: Release-content check (no test code, no symbolicator-server, licences present)
         run: ../.build-venv/Scripts/python packaging/check_release.py dist/usbtrellis-helper
       - name: Smoke test of the built exe
@@ -71,6 +75,9 @@ jobs:
           grep -q '"ev":"hello"' utility.out
           grep -q '"re":"r2","ok":true' utility.out
           grep -q 'helper exited with 0' utility.out
+          printf '{"id":"ul","op":"usb.list","args":{}}\n:wait 20000 "re":"ul"\n:quit\n' > usb.txt
+          python ../tools/drive.py --utility --exe "$exe" --script usb.txt | tee usb.out
+          grep -q '"re":"ul","ok":true,"result":{"devices":\[\],"library":{"path":"[^"]*libusb0.dll","sha256":"'"$(sed -n 's/^dll_sha256=//p' ../packaging/libusb-win32.lock | tr -d '\r')"'"' usb.out
           printf '{"op":"ping","args":{}}\n:sleep 4000\n{"op":"session.status","args":{}}\n:quit\n' > session.txt
           python ../tools/drive.py --udid 00008110-000A1B2C3D4E5F60 --transport usb \
             --exe "$exe" --script session.txt --debug | tee session.out

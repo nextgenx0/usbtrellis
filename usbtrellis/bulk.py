@@ -63,7 +63,7 @@ class DataOut:
         self.loop = loop
         self.max_pending = max_pending
         self._pending = 0
-        self._queue: collections.deque[tuple[bytes, bytes]] = collections.deque()
+        self._queue: collections.deque[tuple[bytes, bytes, Optional[Callable[[], None]]]] = collections.deque()
         self._cond = threading.Condition()
         self._waiters: list[asyncio.Future[None]] = []
         self._next_id = 1
@@ -91,8 +91,30 @@ class DataOut:
         header = encode_header(stream_id, flags, offset, len(payload))
         with self._cond:
             self._pending += len(header) + len(payload)
-            self._queue.append((header, payload))
-            self._cond.notify()
+            self._queue.append((header, payload, None))
+            self._cond.notify_all()
+
+    def send_blocking(self, stream_id: int, offset: int, payload: bytes, flags: int = 0, *,
+                      stop: Callable[[], bool], on_written: Optional[Callable[[], None]] = None) -> bool:
+        """Queue a frame from a non-loop thread, waiting while too much is pending (checks ``stop`` every 50 ms).
+
+        Returns False when the pipe is broken or closed or ``stop()`` became true; ``on_written`` runs on the writer
+        thread once the frame has been written to the pipe.
+        """
+        if len(payload) > MAX_PAYLOAD:
+            raise ValueError("payload too large")
+        header = encode_header(stream_id, flags, offset, len(payload))
+        with self._cond:
+            while self._pending >= self.max_pending:
+                if self.broken or self._closed or stop():
+                    return False
+                self._cond.wait(0.05)
+            if self.broken or self._closed:
+                return False
+            self._pending += len(header) + len(payload)
+            self._queue.append((header, payload, on_written))
+            self._cond.notify_all()
+        return True
 
     async def end(self, stream_id: int, offset: int, error_code: Optional[str] = None) -> None:
         if error_code is None:
@@ -108,8 +130,8 @@ class DataOut:
         header = encode_header(stream_id, FLAG_END | FLAG_ERROR, offset, len(payload))
         with self._cond:
             self._pending += len(header) + len(payload)
-            self._queue.append((header, payload))
-            self._cond.notify()
+            self._queue.append((header, payload, None))
+            self._cond.notify_all()
 
     def _wake(self) -> None:
         if self._pending < self.max_pending // 2 or self.broken:
@@ -125,7 +147,7 @@ class DataOut:
                     self._cond.wait()
                 if not self._queue:
                     return
-                header, payload = self._queue.popleft()
+                header, payload, on_written = self._queue.popleft()
             try:
                 for part in (header, payload):
                     view = memoryview(part)
@@ -134,8 +156,14 @@ class DataOut:
                         view = view[n:]
             except OSError:
                 self.broken = True
+            if on_written is not None and not self.broken:
+                try:
+                    on_written()
+                except Exception:  # noqa: BLE001 - a statistics callback must not stop the writer
+                    pass
             with self._cond:
                 self._pending -= len(header) + len(payload)
+                self._cond.notify_all()  # wakes send_blocking() callers
             try:
                 self.loop.call_soon_threadsafe(self._wake)
             except RuntimeError:
@@ -146,12 +174,15 @@ class DataOut:
     def close(self, timeout: float = 1.0) -> None:
         with self._cond:
             self._closed = True
-            self._cond.notify()
+            self._cond.notify_all()
         self._thread.join(timeout)
         try:
             os.close(self.fd)
         except OSError:
             pass
+
+
+UNBOUNDED = (1 << 64) - 1  # total of a data-in stream without a declared length (the USB relay's bulk OUT stream)
 
 
 class InStream:

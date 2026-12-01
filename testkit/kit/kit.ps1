@@ -10,6 +10,8 @@
 #   sysinfo         print Windows version, the state of Apple's software and related processes (read-only queries)
 #   usb-check       read the usb_activate --list output in CHECK_IN, write CHECK_CMD (USB_PHONES), add summary lines
 #   usb-result      read a usb_activate --enable/--disable output in CHECK_IN, add a summary line (CHECK_LABEL)
+#   capture-mode    read the console transcript in CHECK_IN (capture-mode.txt: Apple listing, usb.list, 3 s relay), add summary lines
+#   restore-wait    read the console transcript in CHECK_IN (after-restore.txt), add a summary line
 #   discover        read the console transcript in CHECK_IN (devices.list), write CHECK_CMD, add summary lines
 #   session         read the console transcript in CHECK_IN (session run), add summary lines, explain the outcome
 #   zip             zip KIT_RES into KIT_RES.zip
@@ -36,6 +38,20 @@ function Read-Messages([string]$path) {
     }
     return ,$list
 }
+
+function Last-Response($msgs, [string]$id) {
+    return $msgs | Where-Object { $_.re -eq $id -and $null -ne $_.ok } | Select-Object -Last 1
+}
+
+function Apple-Listing($r, [string]$label) {
+    if (-not $r) { return "${label}: unknown (no devices.list answer)" }
+    if (-not $r.ok) { return "${label}: unknown (devices.list failed: $($r.error.code))" }
+    $errs = @($r.result.errors | ForEach-Object { $_.code }) -join ', '
+    if ($r.result.found) { return "${label}: yes, after $($r.result.waited_ms) ms ($(@($r.result.devices).Count) device(s))" }
+    return "${label}: NO (waited $($r.result.waited_ms) ms$(if ($errs) { '; errors: ' + $errs }))"
+}
+
+function Hex2($v) { if ($null -eq $v) { return '?' } return ('0x{0:X2}' -f [int]$v) }
 
 function Section([string]$title, [scriptblock]$body) {
     "`r`n== $title"
@@ -178,6 +194,54 @@ switch ($action) {
          elseif ($text -match 'time limit[^\r\n]*') { $Matches[0] }
          else { 'no answer' }
     $l = "  ${env:CHECK_LABEL}: $r"
+    Add-Summary $l; Write-Host $l
+}
+
+'capture-mode' {
+    $msgs = Read-Messages $env:CHECK_IN
+    $lines = @()
+    $lines += '  ' + (Apple-Listing (Last-Response $msgs 'apple') "capture mode: Apple's service lists the phone")
+    $u = Last-Response $msgs 'usb'
+    if (-not $u) { $lines += '  capture mode: usb.list gave no answer' }
+    elseif (-not $u.ok) { $lines += "  capture mode: usb.list failed: $($u.error.code) - $($u.error.message)" }
+    else {
+        $phones = @($u.result.devices | Where-Object { $_.phone })
+        if ($phones.Count -eq 0) { $lines += '  capture mode: libusb0 sees no phone' }
+        foreach ($d in $phones) {
+            $t = "  capture mode: libusb0 sees PID $('{0:X4}' -f [int]$d.pid), configuration $($d.configuration) of $($d.configurations), serial read: $(if ($d.serial) { 'yes' } else { 'no' }), descriptors readable: $($d.descriptors)"
+            if ($d.interface) {
+                $i = $d.interface
+                $t += "; capture interface $($i.interface) (IN $(Hex2 $i.ep_in), OUT $(Hex2 $i.ep_out), max packet $($i.max_packet_in))"
+            } else { $t += '; NO capture interface (class FF/2A/FF) in that configuration' }
+            $lines += $t
+        }
+    }
+    $first = $msgs | Where-Object { $_.re -eq 'relay' -and $_.progress -and $null -ne $_.progress.relay } | Select-Object -First 1
+    $final = Last-Response $msgs 'relay'
+    if ($first) {
+        $p = $first.progress
+        $notes = @($p.notes.PSObject.Properties | ForEach-Object { "$($_.Name)=$(@($_.Value) -join '/')" }) -join ', '
+        $lines += "  relay: opened interface $($p.interface) (IN $(Hex2 $p.ep_in), OUT $(Hex2 $p.ep_out))$(if ($notes) { '; ' + $notes })"
+    } elseif ($final -and -not $final.ok) {
+        $det = if ($final.error.details) { ($final.error.details | ConvertTo-Json -Compress -Depth 4) } else { '' }
+        $lines += "  relay: could not open: $($final.error.code) - $($final.error.message) $det"
+    } else { $lines += '  relay: no answer' }
+    $stats = if ($final -and $final.ok) { $final.result } elseif ($final -and $final.error.details) { $final.error.details.stats } else { $null }
+    if ($first -and $stats) {
+        if ([long]$stats.'in'.bytes -gt 0) {
+            $pk = @($stats.first_in | Select-Object -First 4 | ForEach-Object { "$($_.len) bytes at $($_.t_ms) ms: $($_.hex)" }) -join '; '
+            $lines += "  relay: the phone sent $($stats.'in'.bytes) bytes in $($stats.'in'.transfers) transfers within $($stats.uptime_ms) ms; first: $pk"
+        } else {
+            $lines += "  relay: the phone sent NOTHING in $($stats.uptime_ms) ms (no bulk IN data; zero-length transfers: $($stats.'in'.zero_length))"
+        }
+        $lines += "  relay: ended $(if ($final.ok) { 'normally (' + $final.result.reason + ')' } else { 'with ' + $final.error.code + ' - ' + $final.error.message })"
+    } elseif ($first) { $lines += '  relay: no final answer (see 1b1-capture-mode.txt)' }
+    foreach ($l in $lines) { Add-Summary $l; Write-Host $l }
+}
+
+'restore-wait' {
+    $msgs = Read-Messages $env:CHECK_IN
+    $l = '  ' + (Apple-Listing (Last-Response $msgs 'apple') "after restore: Apple's service lists the phone again")
     Add-Summary $l; Write-Host $l
 }
 

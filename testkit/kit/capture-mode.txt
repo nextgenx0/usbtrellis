@@ -1,0 +1,16 @@
+# Step 1b1, phone in screen-capture mode (utility mode, no Apple service needed). Reads only; sends no data to the phone.
+# Does Apple's service list the phone in capture mode? (waits up to 15 s)
+{"id":"apple","op":"devices.list","args":{"network":false,"wait_for":"*","wait_ms":15000},"deadline_ms":25000}
+:wait 27000 "re":"apple"
+# What libusb0 sees: serial number, configuration, the capture interface.
+{"id":"usb","op":"usb.list","args":{}}
+:wait 20000 "re":"usb"
+# Relay on the capture interface for 3 s, sending nothing (only CLEAR_FEATURE(ENDPOINT_HALT) on its two endpoints).
+{"id":"relay","op":"usb.relay","args":{"clear_halt":true,"configure":"if_unconfigured"}}
+:wait 15000 "re":"relay"
+:sleep 3000
+{"id":"rstat","op":"session.status","args":{}}
+:wait 3000 "re":"rstat"
+{"id":"rclose","op":"usb.relay.close","args":{"relay":"relay"}}
+:wait 8000 "re":"relay","ok"
+:quit

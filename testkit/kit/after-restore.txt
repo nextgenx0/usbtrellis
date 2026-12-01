@@ -1,0 +1,4 @@
+# Step 1c3 (read-only): after switching back, wait up to 20 s until Apple's service lists the phone again.
+{"id":"apple","op":"devices.list","args":{"network":false,"wait_for":"*","wait_ms":20000},"deadline_ms":30000}
+:wait 32000 "re":"apple"
+:quit

@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import hashlib
 import os
 import sys
 import threading
@@ -43,17 +42,17 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-APPLE_VID = 0x05AC
-# iPhone / iPad / iPod touch product IDs are 0x12xx; other Apple USB devices (keyboards, adapters) are never sent
-# the vendor request.
-PHONE_PID_MASK, PHONE_PID_VALUE = 0xFF00, 0x1200
+if not getattr(sys, "frozen", False):  # from source: the repository root holds the usbtrellis package
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# quicktime_video_hack, screencapture/activator.go (sendQTConfigControlRequest / sendQTDisableConfigControlRequest).
-REQ_TYPE_VENDOR_OUT = 0x40  # host to device, vendor, recipient device
-REQ_CAPTURE = 0x52
-INDEX_ENABLE, INDEX_DISABLE = 2, 0
-# USB 2.0 specification 9.4.2 GET_CONFIGURATION: standard, device to host, one byte.
-REQ_TYPE_STD_IN, REQ_GET_CONFIGURATION = 0x80, 0x08
+# Declarations shared with the helper's USB relay (usbtrellis/usb/libusb0.py).
+from usbtrellis.usb.libusb0 import (  # noqa: E402
+    APPLE_VID, INDEX_DISABLE, INDEX_ENABLE, LIBUSB_PATH_MAX, PHONE_PID_MASK, PHONE_PID_VALUE, REQ_CAPTURE,
+    REQ_GET_CONFIGURATION, REQ_TYPE_STD_IN, REQ_TYPE_VENDOR_OUT, TimeLimit, UsbBus, UsbDevice, UsbDeviceDescriptor,
+    bounded, load_library, sha256_of)
+
+__all__ = ["APPLE_VID", "INDEX_DISABLE", "INDEX_ENABLE", "LIBUSB_PATH_MAX", "TimeLimit", "UsbBus", "UsbDevice",
+           "UsbDeviceDescriptor", "bounded", "load_library", "main"]
 
 CONTROL_TIMEOUT_MS = 1000
 COUNTDOWN_S = 5
@@ -66,93 +65,14 @@ LIMIT_TOTAL_S = 90.0
 EXIT_OK, EXIT_USAGE, EXIT_NONE, EXIT_DLL, EXIT_OPEN, EXIT_REQUEST, EXIT_AMBIGUOUS, EXIT_TIME, EXIT_CANCELLED = (
     0, 2, 3, 4, 5, 6, 7, 8, 9)
 
-LIBUSB_PATH_MAX = 512  # lusb0_usb.h
-
-
-# lusb0_usb.h wraps these in pshpack1.h / poppack.h, so they are byte-packed.
-class UsbDeviceDescriptor(ctypes.Structure):
-    _pack_ = 1
-    _fields_ = [("bLength", ctypes.c_ubyte), ("bDescriptorType", ctypes.c_ubyte), ("bcdUSB", ctypes.c_ushort),
-                ("bDeviceClass", ctypes.c_ubyte), ("bDeviceSubClass", ctypes.c_ubyte),
-                ("bDeviceProtocol", ctypes.c_ubyte), ("bMaxPacketSize0", ctypes.c_ubyte),
-                ("idVendor", ctypes.c_ushort), ("idProduct", ctypes.c_ushort), ("bcdDevice", ctypes.c_ushort),
-                ("iManufacturer", ctypes.c_ubyte), ("iProduct", ctypes.c_ubyte), ("iSerialNumber", ctypes.c_ubyte),
-                ("bNumConfigurations", ctypes.c_ubyte)]
-
-
-class UsbBus(ctypes.Structure):
-    pass
-
-
-class UsbDevice(ctypes.Structure):
-    pass
-
-
-UsbDevice._pack_ = 1
-UsbDevice._fields_ = [("next", ctypes.POINTER(UsbDevice)), ("prev", ctypes.POINTER(UsbDevice)),
-                      ("filename", ctypes.c_char * LIBUSB_PATH_MAX), ("bus", ctypes.POINTER(UsbBus)),
-                      ("descriptor", UsbDeviceDescriptor), ("config", ctypes.c_void_p), ("dev", ctypes.c_void_p),
-                      ("devnum", ctypes.c_ubyte), ("num_children", ctypes.c_ubyte), ("children", ctypes.c_void_p)]
-UsbBus._pack_ = 1
-UsbBus._fields_ = [("next", ctypes.POINTER(UsbBus)), ("prev", ctypes.POINTER(UsbBus)),
-                   ("dirname", ctypes.c_char * LIBUSB_PATH_MAX), ("devices", ctypes.POINTER(UsbDevice)),
-                   ("location", ctypes.c_ulong), ("root_dev", ctypes.POINTER(UsbDevice))]
-
-
-class TimeLimit(Exception):
-    pass
-
 
 def say(text: str = "") -> None:
     print(text, flush=True)
 
 
-def bounded(what: str, limit_s: float, fn: Callable[[], Any]) -> Any:
-    """Run one library call in a worker thread; a call that does not return in time ends the program (exit 8)."""
-    box: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            box["value"] = fn()
-        except BaseException as exc:  # noqa: BLE001
-            box["error"] = exc
-
-    t = threading.Thread(target=run, name=what, daemon=True)
-    t.start()
-    t.join(limit_s)
-    if t.is_alive():
-        raise TimeLimit(f"{what} did not return within {limit_s:g} s")
-    if "error" in box:
-        raise box["error"]
-    return box.get("value")
-
-
 def default_dll_path() -> str:
     base = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
     return os.path.join(base, "libusb0.dll")
-
-
-def sha256_of(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 16), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def load_library(path: str) -> Any:
-    """Load libusb0.dll from an absolute path and declare the seven functions used."""
-    lib = ctypes.CDLL(os.path.abspath(path))
-    lib.usb_init.argtypes, lib.usb_init.restype = [], None
-    lib.usb_find_busses.argtypes, lib.usb_find_busses.restype = [], ctypes.c_int
-    lib.usb_find_devices.argtypes, lib.usb_find_devices.restype = [], ctypes.c_int
-    lib.usb_get_busses.argtypes, lib.usb_get_busses.restype = [], ctypes.POINTER(UsbBus)
-    lib.usb_open.argtypes, lib.usb_open.restype = [ctypes.POINTER(UsbDevice)], ctypes.c_void_p
-    lib.usb_close.argtypes, lib.usb_close.restype = [ctypes.c_void_p], ctypes.c_int
-    lib.usb_control_msg.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                    ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
-    lib.usb_control_msg.restype = ctypes.c_int
-    return lib
 
 
 class Found:

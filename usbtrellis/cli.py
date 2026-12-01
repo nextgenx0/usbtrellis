@@ -83,8 +83,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .device.pmd3 import Pmd3Connector  # noqa: PLC0415 - heavy import after argument checks
     from .server import Helper  # noqa: PLC0415
 
+    from .usb import libusb0  # noqa: PLC0415
+    from .usb.relay import UsbAccess  # noqa: PLC0415
+
+    if sys.platform == "win32":  # libusb0.dll next to the program (frozen) or in the repository root (from source)
+        dll = libusb0.default_dll_path()
+        usb = UsbAccess(lambda: libusb0.load_library(dll, relay=True), path=dll)
+    else:
+        usb = UsbAccess(None, unavailable="direct USB access uses libusb0.dll and exists on Windows only")
     helper = Helper(mode="utility" if ns.utility else "session", udid=ns.udid, transport=ns.transport,
-                    stdin_fd=0, stdout_fd=1, data_in_fd=data_in, data_out_fd=data_out, connector=Pmd3Connector())
+                    stdin_fd=0, stdout_fd=1, data_in_fd=data_in, data_out_fd=data_out, connector=Pmd3Connector(),
+                    usb=usb)
     try:
         return asyncio.run(helper.run())
     except Exception:  # noqa: BLE001

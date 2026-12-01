@@ -54,25 +54,10 @@ jobs:
             --distpath parts/console --workpath ../build-drive --specpath ../build-drive tools/drive.py
           ls parts/console/drive
           ../.build-venv/Scripts/pyinstaller --clean --noconfirm --onedir --console --name usb_activate --exclude-module symbolicator_server \
-            --distpath parts/usbact --workpath ../build-usbact --specpath ../build-usbact tools/usb_activate.py
+            --paths . --distpath parts/usbact --workpath ../build-usbact --specpath ../build-usbact tools/usb_activate.py
           ls parts/usbact/usb_activate
       - name: libusb0.dll (x64) from the official libusb-win32 release, pinned by SHA-256 (packaging/libusb-win32.lock)
-        run: |
-          set -euo pipefail
-          lock=packaging/libusb-win32.lock
-          val() { sed -n "s/^$1=//p" "$lock" | tr -d '\r'; }
-          mkdir -p parts/libusb
-          curl -fsSL --retry 3 --retry-delay 5 -o parts/libusb/release.zip "$(val url)"
-          echo "$(val zip_sha256)  parts/libusb/release.zip" | sha256sum -c -
-          python - parts/libusb/release.zip "$(val member)" "$(val licence_member)" parts/libusb <<'PY'
-          import sys, zipfile
-          z = zipfile.ZipFile(sys.argv[1])
-          open(sys.argv[4] + "/libusb0.dll", "wb").write(z.read(sys.argv[2]))
-          open(sys.argv[4] + "/libusb-win32-COPYING_LGPL.txt", "wb").write(z.read(sys.argv[3]))
-          PY
-          echo "$(val dll_sha256)  parts/libusb/libusb0.dll" | sha256sum -c -
-          echo "$(val licence_sha256)  parts/libusb/libusb-win32-COPYING_LGPL.txt" | sha256sum -c -
-          rm parts/libusb/release.zip
+        run: python packaging/fetch_libusb0.py parts/libusb
       - name: Assemble the kit
         env:
           ARTIFACT: ${{ steps.names.outputs.artifact }}
@@ -189,6 +174,31 @@ jobs:
           kit usb-result; grep -q 'enable request: returned 0 after 12 ms' parse-summary.txt
           export CHECK_IN="$(cygpath -w "$PROBE/usb-enable.out")" CHECK_LABEL="disable request"
           kit usb-result; grep -q 'disable request: not sent' parse-summary.txt
+          # Step 1b1 (capture mode: Apple listing, usb.list, 3 s relay) and 1c3 (Apple lists the phone again)
+          cat > cap.txt <<'EOF'
+               20 {"v":1,"re":"apple","ok":true,"result":{"devices":[],"partial":false,"errors":[],"found":false,"waited_ms":15012}}
+              300 {"v":1,"re":"usb","ok":true,"result":{"devices":[{"device":"\\\\.\\libusb0-0001--0x05ac-0x12a8","bus":"bus-0","vid":1452,"pid":4776,"bcd_device":5892,"phone":true,"serial":"00008110000A1B2C3D4E5F60","configuration":5,"configurations":5,"descriptors":true,"open_failed":false,"interface":{"interface":2,"ep_in":134,"ep_out":5,"max_packet_in":512,"max_packet_out":512},"relay":null}],"library":{"path":"x","sha256":"y"}}}
+              400 {"v":1,"re":"relay","progress":{"relay":"relay","stream":1,"device":"d","serial":"s","configuration":5,"interface":2,"ep_in":134,"ep_out":5,"max_packet_in":512,"max_packet_out":512,"notes":{"clear_halt_rc":[0,0]}}}
+             3500 {"v":1,"re":"relay","ok":true,"result":{"reason":"closed","relay":"relay","uptime_ms":3100,"in":{"bytes":20,"transfers":1,"zero_length":0},"out":{"bytes":0,"transfers":0,"errors":0},"first_in":[{"len":20,"hex":"14000000676e697000000000","t_ms":35}]}}
+          EOF
+          export CHECK_IN="$(cygpath -w "$PROBE/cap.txt")"
+          kit capture-mode
+          grep -q "capture mode: Apple's service lists the phone: NO (waited 15012 ms)" parse-summary.txt
+          grep -q 'capture mode: libusb0 sees PID 12A8, configuration 5 of 5, serial read: yes, descriptors readable: True; capture interface 2 (IN 0x86, OUT 0x05, max packet 512)' parse-summary.txt
+          grep -q 'relay: opened interface 2 (IN 0x86, OUT 0x05); clear_halt_rc=0/0' parse-summary.txt
+          grep -q 'relay: the phone sent 20 bytes in 1 transfers within 3100 ms; first: 20 bytes at 35 ms: 14000000676e697000000000' parse-summary.txt
+          grep -q 'relay: ended normally (closed)' parse-summary.txt
+          cat > cap2.txt <<'EOF'
+              400 {"v":1,"re":"relay","ok":false,"error":{"code":"usb.claim_failed","message":"usb_claim_interface(2) returned -22","retryable":false,"details":{"rc":-22,"first_claim_rc":-22,"set_configuration":5,"set_configuration_rc":-5}}}
+          EOF
+          export CHECK_IN="$(cygpath -w "$PROBE/cap2.txt")"
+          kit capture-mode
+          grep -q 'capture mode: Apple.s service lists the phone: unknown (no devices.list answer)' parse-summary.txt
+          grep -q 'relay: could not open: usb.claim_failed - usb_claim_interface(2) returned -22 {"rc":-22,' parse-summary.txt
+          printf '%s\n' '     900 {"v":1,"re":"apple","ok":true,"result":{"devices":[{"udid":"x"}],"partial":false,"errors":[],"found":true,"waited_ms":4100}}' > rw.txt
+          export CHECK_IN="$(cygpath -w "$PROBE/rw.txt")"
+          kit restore-wait
+          grep -q "after restore: Apple's service lists the phone again: yes, after 4100 ms (1 device(s))" parse-summary.txt
           cat parse-summary.txt
       - name: Smoke test, run-tests.cmd --auto from a copy in a folder with spaces and brackets
         shell: cmd

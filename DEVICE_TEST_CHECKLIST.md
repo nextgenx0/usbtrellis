@@ -316,6 +316,21 @@ Read results land in `out\stream-<id>.bin`.
 - [ ] **No typed text in logs** Search the stderr logs of the whole run for the T-KEY-2 text and the clipboard text "previous": not
       present.
 
+## 13a. USB bulk relay (Windows, libusb-win32 filter present)
+
+- [ ] **T-USB-1 Listing** `usb.list` in utility mode shows the phone with its serial number and current configuration;
+      `interface` is null in the normal configuration. Nothing changes on the phone.
+- [ ] **T-USB-2 Switch** `usb.activate {"enable":true}` answers `reappeared: true` within 15 s with `interface`
+      2 / IN 0x86 / OUT 0x05; `{"enable":false}` brings back the normal configuration (`interface` null).
+- [ ] **T-USB-3 Passive read** With the capture mode on, `usb.relay` (`clear_halt: true`) for 3 s without sending:
+      record whether the claim needed `configure: "if_unconfigured"` (`notes`), bytes received and the first
+      transfers (`first_in`). Test kit step 1b1 does exactly this.
+- [ ] **T-USB-4 Throughput** With a client that answers the phone's protocol, `session.status` → `usb.relays[0]`
+      shows `in.mb_per_s_last_1s` as the stream rate and `latency_ms.p99` < 1 ms while `in.blocked_ms` stays 0.
+- [ ] **T-USB-5 Loss** Unplug during a relay: it ends with `transport.lost` within 1 s and the data-out stream gets
+      END + ERROR. Plug back in: `usb.list` shows the phone; nothing is left claimed (a new relay opens).
+- [ ] **T-USB-6 End** Closing stdin during a relay ends it (`reason: "session_end"`) and the helper exits within 3 s.
+
 ## 14. Open questions to answer from these runs
 
 - [ ] **Screen-capture USB mode** While the phone is in its screen-capture USB configuration (test kit step 1,

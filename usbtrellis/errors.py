@@ -19,6 +19,7 @@ RETRYABLE = {
     "wifi.not_discoverable",
     "media.camera_in_use",
     "fs.io",
+    "usb.busy",
 }
 
 KNOWN_CODES = {
@@ -44,6 +45,14 @@ KNOWN_CODES = {
     "data.length_mismatch",        # received byte count differs from the declared total
     "data.flow_violation",         # host sent more than the granted credit or a wrong offset
     "fs.link_outside_root",        # a symbolic link points outside the root
+    # direct USB access (PROTOCOL.md "USB bulk relay")
+    "usb.unavailable",             # libusb0.dll is missing, could not be loaded, or a call into it hung
+    "usb.ambiguous",               # several phones match; name one
+    "usb.open_failed",             # libusb0 could not open the phone
+    "usb.claim_failed",            # the interface could not be claimed (held by another driver or program)
+    "usb.no_interface",            # no matching interface in the phone's current configuration
+    "usb.busy",                    # a relay is already open on this phone
+    "usb.io",                      # a USB transfer failed without the phone being lost
 }
 
 

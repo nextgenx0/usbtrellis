@@ -2,7 +2,7 @@
 # Copyright (c) 2026 usbtrellis contributors
 """Test console for DEVICE_TEST_CHECKLIST.md: start the helper, type protocol lines, watch everything it says.
 
-    python tools/drive.py --utility
+    python tools/drive.py --utility                     (also has both data pipes, for the USB relay)
     python tools/drive.py --udid <UDID> --transport usb [--options JSON] [--script FILE] [--exe PATH] [--debug]
 
 Lines typed (or read from --script) are sent to the helper's stdin. A JSON object without "v" gets "v":1; a request
@@ -85,9 +85,12 @@ def read_data(fd: int) -> None:
     files: dict[int, object] = {}
     with os.fdopen(fd, "rb", buffering=0) as f:
         while True:
-            head = f.read(HEADER.size)
-            if len(head) < HEADER.size:
-                return
+            head = b""
+            while len(head) < HEADER.size:
+                chunk = f.read(HEADER.size - len(head))
+                if not chunk:
+                    return
+                head += chunk
             sid, flags, offset, length = HEADER.unpack(head)
             data = b""
             while len(data) < length:
@@ -177,29 +180,28 @@ def main() -> int:
     kwargs: dict = {"stderr": stderr_file}
     if ns.debug:
         kwargs["env"] = {**os.environ, "USBTRELLIS_HELPER_LOG": "DEBUG"}
-    data_in = None
     if ns.utility:
         cmd.append("--utility")
     else:
-        in_r, in_w = os.pipe()  # console writes, helper reads
-        out_r, out_w = os.pipe()  # helper writes, console reads
-        handles = [child_handle(in_r), child_handle(out_w)]
-        cmd += ["--udid", ns.udid, "--transport", ns.transport, "--data-in", str(handles[0]),
-                "--data-out", str(handles[1])]
-        if sys.platform == "win32":
-            si = subprocess.STARTUPINFO()
-            si.lpAttributeList = {"handle_list": handles}
-            kwargs["startupinfo"] = si
-        else:
-            kwargs["pass_fds"] = handles
+        cmd += ["--udid", ns.udid, "--transport", ns.transport]
+    # Both data pipes in either mode (utility mode uses them for the USB relay).
+    in_r, in_w = os.pipe()  # console writes, helper reads
+    out_r, out_w = os.pipe()  # helper writes, console reads
+    handles = [child_handle(in_r), child_handle(out_w)]
+    cmd += ["--data-in", str(handles[0]), "--data-out", str(handles[1])]
+    if sys.platform == "win32":
+        si = subprocess.STARTUPINFO()
+        si.lpAttributeList = {"handle_list": handles}
+        kwargs["startupinfo"] = si
+    else:
+        kwargs["pass_fds"] = handles
     say(f"starting: {subprocess.list2cmdline(cmd)}")
     say(f"logs: {transcript.name} and {stderr_path}")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **kwargs)
-    if not ns.utility:
-        os.close(in_r)
-        os.close(out_w)
-        data_in = os.fdopen(in_w, "wb")
-        threading.Thread(target=read_data, args=(out_r,), daemon=True).start()
+    os.close(in_r)
+    os.close(out_w)
+    data_in = os.fdopen(in_w, "wb")
+    threading.Thread(target=read_data, args=(out_r,), daemon=True).start()
     threading.Thread(target=read_stdout, args=(p.stdout,), daemon=True).start()
     ids = itertools.count(1)
 
@@ -228,10 +230,7 @@ def main() -> int:
                 wait_text(p, int(ms), needles)
             elif line.startswith(":put"):
                 _, sid, path = line.split(maxsplit=2)
-                if data_in is None:
-                    say("no data pipes in utility mode")
-                else:
-                    threading.Thread(target=put, args=(data_in, int(sid), path), daemon=True).start()
+                threading.Thread(target=put, args=(data_in, int(sid), path), daemon=True).start()
             else:
                 try:
                     obj = json.loads(line)

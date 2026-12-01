@@ -12,6 +12,10 @@ It contains:
   developer-disk-image handling. It speaks JSON lines on stdin/stdout and binary frames on two inherited pipes
   ([PROTOCOL.md](PROTOCOL.md)), and uses the public classes of
   [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 11.67.2 for everything on the device side.
+- **The USB bulk relay** (`usbtrellis/usb/`, Windows): ops that list phones through libusb-win32, switch the
+  screen-capture USB configuration on and off, and relay the raw bytes of a vendor interface (by default the
+  screen-capture interface) between the phone and the client over the data pipes, with flow control and
+  throughput/latency counters. It does not interpret the bytes and works without Apple's service.
 - **The test console** (`tools/drive.py`): starts the helper, forwards the JSON lines you type (or a script),
   prints everything with millisecond timestamps and saves transcripts.
 - **The libusb-win32 activation tool** (`tools/usb_activate.py`, Windows only): lists the Apple devices an existing
@@ -74,8 +78,10 @@ creates a draft GitHub release with both, the SBOM, the licence report, the sour
   made for; stale ones are refused.
 - Lanes with fixed concurrency and queue sizes keep slow work (an upload, a log stream) away from input, `ping` and
   `cancel`; a full lane answers `busy` at once.
-- Bulk bytes (file reads/writes, `.ipa` upload) travel only on the data pipes, framed with a 20-byte header and
-  flow-controlled by credit.
+- Bulk bytes (file reads/writes, `.ipa` upload, the USB relay) travel only on the data pipes, framed with a 20-byte
+  header and flow-controlled by credit.
+- USB bulk relay (`usb.list`, `usb.activate`, `usb.relay`, `usb.relay.close`; also in utility mode): see
+  "USB bulk relay" in PROTOCOL.md.
 - Shutdown: stdin EOF or `session.close` releases all held input, ends every request with `session.ended`, and exits
   within 3 s.
 
@@ -95,9 +101,10 @@ The full description is [PROTOCOL.md](PROTOCOL.md).
 | `usbtrellis/clock.py` | minimum waits checked against the monotonic clock |
 | `usbtrellis/fsops.py`, `winnames.py` | file ops, version tokens, Windows-name mapping |
 | `usbtrellis/logs.py`, `ops.py` | log streaming; op table and handlers |
+| `usbtrellis/usb/` | `libusb0.dll` declarations (shared with `tools/usb_activate.py`), USB listing, mode switch and bulk relay |
 | `usbtrellis/device/api.py` | interfaces every capability is written against |
 | `usbtrellis/device/pmd3.py` | the only module that touches pymobiledevice3 |
-| `usbtrellis/testing/` | fake device, in-process harness, fake entry point; refuses to import in frozen builds |
+| `usbtrellis/testing/` | fake device, scripted `libusb0` stand-in (`fakeusb.py`), in-process harness, fake entry point (`--fake-usb SCENARIO.json`); refuses to import in frozen builds |
 | `tests/` | pytest suite against the fake device (one test also starts the real backend without a device); `test_process.py` drives a separate helper process and also runs against the frozen test bundle (`USBTRELLIS_FAKE_EXE`) |
 | `tools/drive.py` | test console (not part of the helper build; saves transcripts under `logs/`) |
 | `tools/usb_activate.py` | Windows only: libusb-win32 screen-capture mode switch (`libusb0.dll` pinned in `packaging/libusb-win32.lock`, notices in `tools/THIRD_PARTY_NOTICES.md`); not part of the helper build |
@@ -113,6 +120,9 @@ CI runs the fake-device suite on Linux and Windows (Python 3.12 and 3.13). The p
 Not done yet:
 
 - `screen.start`/`screen.stop` answer `unsupported`.
+- The USB relay has run only against the scripted `libusb0` stand-in; claiming the capture interface through a
+  libusb-win32 filter on a real phone is still to be confirmed (`configure: "if_unconfigured"` exists for the case
+  where libusb0 does not know the device's configuration).
 - iOS 17.0-17.3 over USB (needs the RemotePairing-over-USB tunnel path); refused with `device.unsupported_os`.
 - Wi-Fi sessions go through the public RemotePairing tunnel only; the lockdown-over-network fallback is not wired.
 - A soak harness and memory/CPU measurements. The frozen Windows build runs only the process-level conformance
@@ -129,8 +139,9 @@ GPL-3.0-or-later ([LICENSE](LICENSE)); every source file carries an SPDX header.
 
 - pymobiledevice3 (GPL-3.0-or-later) and its dependencies are bundled into the Windows build; the build lists each
   one with its licence in `THIRD_PARTY_LICENSES.txt`, `licence-report.md` and a CycloneDX SBOM.
-- libusb-win32 1.4.0.2 (`libusb0.dll`, LGPL) is shipped unmodified in the test kit and loaded at run time;
-  see [tools/THIRD_PARTY_NOTICES.md](tools/THIRD_PARTY_NOTICES.md). The kernel driver is not shipped.
+- libusb-win32 1.4.0.2 (`libusb0.dll`, LGPL) is shipped unmodified next to the helper and in the test kit and
+  loaded at run time; see [tools/THIRD_PARTY_NOTICES.md](tools/THIRD_PARTY_NOTICES.md). The kernel driver is not
+  shipped.
 - quicktime_video_hack (MIT) is cited as the public documentation of the USB mode-switch request; no code from it is
   included.
 

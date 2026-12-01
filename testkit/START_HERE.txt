@@ -2,8 +2,8 @@ usbtrellis test kit - what to do
 1. Unzip the whole download first (right-click > Extract All...), then open the extracted folder.
 2. Close other mirroring or phone-management tools. Connect the iPhone by cable, unlock it, keep it unlocked, tap Trust if asked.
 3. Double-click run-tests.cmd. If Windows warns, click More info > Run anyway. Nothing is installed, no admin needed.
-4. Answer Y or N: step 1 switches the phone's USB mode for about 10 s (via libusb-win32, if this PC has it), step 2 can press Home once.
-5. During step 1's 10 s hold, look whether Photos or Apple Devices still show the phone; note what you see.
+4. Answer Y or N: step 1 switches the phone's USB mode for about 30 s (via libusb-win32, if this PC has it), step 2 can press Home once.
+5. During step 1's capture-mode checks, look whether Photos or Apple Devices still show the phone; note what you see.
 6. It takes a few minutes. Results: results\<date-time>.zip. If told to, unplug the phone 5 s and plug it back in.
 7. The zip contains your phone's name and ID (UDID) and details of this PC: share it privately or redact it first.
 8. The helper needs iOS 17.4 or later with Developer Mode on. usbtrellis is not affiliated with Apple.

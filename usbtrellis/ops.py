@@ -26,6 +26,7 @@ from .bulk import FLAG_END, FLAG_ERROR
 from .clock import sleep_at_least
 from .errors import HelperError, bad_args
 from .inputpipe import KEY_LEFT_GUI, KEY_LEFT_SHIFT, KEY_V, InputRejected
+from .usb.relay import norm_serial, op_usb_activate, op_usb_list, op_usb_relay
 
 if TYPE_CHECKING:  # pragma: no cover
     from .lanes import Job
@@ -377,10 +378,26 @@ async def op_logs_stop(ctx: JobContext, args: dict) -> dict:
 # -- control lane (queued) --------------------------------------------------------------------------------------
 async def op_devices_list(ctx: JobContext, args: dict) -> dict:
     include_network = _bool(args, "network", True)
-    total = max(1.0, ctx.job.time_left() - 0.5)
-    listing = await ctx.helper.connector.list_devices(include_network=include_network,
-                                                      per_device_timeout=min(2.5, total), total_timeout=total)
-    return {"devices": listing.devices, "partial": listing.partial, "errors": listing.errors}
+    wait_for = args.get("wait_for")
+    if wait_for is not None and (not isinstance(wait_for, str) or not 0 < len(wait_for) <= 64):
+        raise bad_args("wait_for must be a UDID or *", field="wait_for")
+    wait_ms = args.get("wait_ms", 0)
+    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or not 0 <= wait_ms <= 60_000:
+        raise bad_args("wait_ms must be an integer 0..60000", field="wait_ms")
+    t0 = time.monotonic()
+    end = t0 + wait_ms / 1000
+    while True:
+        total = max(1.0, ctx.job.time_left() - 0.5)
+        listing = await ctx.helper.connector.list_devices(include_network=include_network,
+                                                          per_device_timeout=min(2.5, total), total_timeout=total)
+        result = {"devices": listing.devices, "partial": listing.partial, "errors": listing.errors}
+        if wait_for is None:
+            return result
+        found = any(wait_for == "*" or norm_serial(str(d.get("udid", ""))) == norm_serial(wait_for)
+                    for d in listing.devices)
+        if found or time.monotonic() + 1.0 > end or ctx.job.time_left() < 3.0:
+            return {**result, "found": found, "waited_ms": int((time.monotonic() - t0) * 1000)}
+        await asyncio.sleep(1.0)
 
 
 async def op_wifi_status(ctx: JobContext, args: dict) -> dict:
@@ -490,8 +507,11 @@ _add(
     OpSpec("ddi.status", "control", 60_000, op_ddi_status, kind="progress", requires="lockdown"),
     OpSpec("ddi.mount", "control", 60_000, op_ddi_mount, kind="progress", requires="lockdown"),
     OpSpec("devices.list", "control", 10_000, op_devices_list, requires="none", utility=True),
+    OpSpec("usb.list", "usb", 20_000, op_usb_list, requires="none", utility=True),
+    OpSpec("usb.activate", "usb", 45_000, op_usb_activate, requires="none", utility=True),
+    OpSpec("usb.relay", "relay", 6 * 3600 * 1000, op_usb_relay, requires="none", utility=True),
 )
 
 # Answered on the reader path itself (never queued): see server.Helper.
-INLINE_OPS = {"session.hello": 2_000, "session.status": 2_000, "ping": 2_000, "cancel": 2_000}
+INLINE_OPS = {"session.hello": 2_000, "session.status": 2_000, "ping": 2_000, "cancel": 2_000, "usb.relay.close": 2_000}
 CLOSE_OP = "session.close"

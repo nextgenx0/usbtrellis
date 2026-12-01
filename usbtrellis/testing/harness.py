@@ -26,6 +26,7 @@ class Stream:
         self.error: Optional[str] = None
         self.offsets_ok = True
         self.next_offset = 0
+        self.frames = 0
 
     @property
     def data(self) -> bytes:
@@ -35,7 +36,9 @@ class Stream:
 class HelperHarness:
     def __init__(self, device: Optional[FakeDevice] = None, *, mode: str = "session", transport: str = "usb",
                  connector: Optional[FakeConnector] = None, session_config: Optional[SessionConfig] = None,
-                 udid: Optional[str] = None) -> None:
+                 udid: Optional[str] = None, usb: Any = None) -> None:
+        self.usb = usb
+        self.discard: set[int] = set()  # data-out streams that are only counted (throughput tests)
         self.connector = connector or FakeConnector(device)
         self.device = self.connector.device
         self.mode = mode
@@ -61,7 +64,7 @@ class HelperHarness:
                              transport=self.transport if self.mode == "session" else None,
                              stdin_fd=self.in_r, stdout_fd=self.out_w, data_in_fd=self.din_r,
                              data_out_fd=self.dout_w, connector=self.connector,
-                             config=HelperConfig(hard_exit=False, session=self.session_config))
+                             config=HelperConfig(hard_exit=False, session=self.session_config), usb=self.usb)
         ready = threading.Event()
 
         def run() -> None:
@@ -157,8 +160,10 @@ class HelperHarness:
                 if flags & FLAG_ERROR:
                     st.error = payload.decode()
                 elif payload:
-                    st.chunks.append(payload)
+                    if sid not in self.discard:
+                        st.chunks.append(payload)
                     st.next_offset += len(payload)
+                    st.frames += 1
                 if flags & FLAG_END:
                     st.ended = True
                 self.cond.notify_all()

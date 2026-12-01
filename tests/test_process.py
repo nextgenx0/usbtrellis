@@ -46,17 +46,20 @@ def _child_handle(fd: int) -> int:
 class Proc:
     """A helper process with data pipes; collects stdout messages and data-out frames on threads."""
 
-    def __init__(self, *extra: str, utility: bool = False) -> None:
+    def __init__(self, *extra: str, utility: bool = False, pipes: bool | None = None) -> None:
         cmd = helper_command() + ["--protocol", "1"]
         kwargs: dict = {}
         self.din_w = self.dout_r = None
+        pipes = not utility if pipes is None else pipes
         if utility:
             cmd.append("--utility")
         else:
+            cmd += ["--udid", UDID, "--transport", "usb"]
+        if pipes:
             in_r, self.din_w = os.pipe()
             self.dout_r, out_w = os.pipe()
             handles = [_child_handle(in_r), _child_handle(out_w)]
-            cmd += ["--udid", UDID, "--transport", "usb", "--data-in", str(handles[0]), "--data-out", str(handles[1])]
+            cmd += ["--data-in", str(handles[0]), "--data-out", str(handles[1])]
             if sys.platform == "win32":
                 si = subprocess.STARTUPINFO()
                 si.lpAttributeList = {"handle_list": handles}
@@ -68,7 +71,7 @@ class Proc:
                if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "USERPROFILE", "LOCALAPPDATA", "WINDIR")}
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   cwd=HELPER_DIR, env=env, **kwargs)
-        if not utility:
+        if pipes:
             os.close(in_r)
             os.close(out_w)
         self.messages: list[dict] = []
@@ -335,3 +338,44 @@ def test_ping_latency_under_file_transfer(proc):
     lat.sort()
     assert proc.wait_for(lambda m: m.get("re") == rid and "ok" in m, 30)["ok"]
     assert lat[int(0.99 * len(lat))] < 100, lat
+
+
+def test_utility_mode_usb_relay_with_scripted_phone(tmp_path):
+    """Activation, relay and close through the real process with the scripted libusb0 stand-in (no Apple service)."""
+    scenario = {"devices": [{"serial": UDID.replace("-", ""), "reenumerate_ms": 200, "script": [
+        {"in_hex": "00000010" + "70696e67" + "00" * 8},
+        {"wait_writes": 1},
+        {"in_hex": "abcdef"},
+        {"wait_match": "73746f70"},
+        {"in_hex": "0102"},
+    ]}]}
+    path = tmp_path / "scenario.json"
+    path.write_text(json.dumps(scenario))
+    p = Proc("--fake-usb", str(path), utility=True, pipes=True)
+    try:
+        p.wait_for(lambda m: m.get("ev") == "hello")
+        assert p.call("session.hello", {"version": 1})["ok"]
+        r = p.call("usb.activate", {"udid": UDID, "enable": True, "wait_ms": 5000}, timeout=15)
+        assert r["ok"] and r["result"]["reappeared"] and r["result"]["interface"]["interface"] == 2, r
+        rid = p.request("usb.relay", {"udid": UDID, "out_stream": 9, "clear_halt": True})
+        first = p.wait_for(lambda m: m.get("re") == rid and "progress" in m)["progress"]
+        sid = first["stream"]
+        assert first["ep_in"] == 0x86 and first["ep_out"] == 0x05 and first["credit"] > 0
+        with p.cond:
+            p.cond.wait_for(lambda: len(p.streams.get(sid, b"")) >= 16, 5)
+        os.write(p.din_w, HEADER.pack(9, 0, 0, 4) + b"pong")
+        with p.cond:
+            p.cond.wait_for(lambda: len(p.streams.get(sid, b"")) >= 19, 5)
+        os.write(p.din_w, HEADER.pack(9, 0, 4, 4) + b"stop")
+        with p.cond:
+            p.cond.wait_for(lambda: len(p.streams.get(sid, b"")) >= 21, 5)
+        assert p.call("usb.relay.close", {"relay": rid})["result"] == {"found": True}
+        res = p.wait_for(lambda m: m.get("re") == rid and "ok" in m, 10)
+        assert res["ok"] and res["result"]["reason"] == "closed", res
+        assert res["result"]["in"]["bytes"] == 21 and res["result"]["out"]["transfers"] == 2
+        assert p.wait_stream(sid) == bytes.fromhex("00000010" + "70696e67" + "00" * 8 + "abcdef0102")
+        r = p.call("usb.activate", {"udid": UDID, "enable": False, "wait_ms": 5000}, timeout=15)
+        assert r["ok"] and r["result"]["reappeared"] and r["result"]["interface"] is None, r
+    finally:
+        code, took = p.close()
+    assert code == 0 and took < 4

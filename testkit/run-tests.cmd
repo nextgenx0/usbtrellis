@@ -93,9 +93,10 @@ goto :step1_done
 echo.
 echo   Next: ask the phone, through libusb-win32, to switch into its
 echo   screen-capture USB mode. The phone drops off and reconnects. The kit
-echo   keeps that mode for 10 seconds (if you can, look whether Photos or Apple
-echo   Devices still show the phone), then switches it back. Nothing is
-echo   installed and no data on the phone is touched.
+echo   keeps that mode for about 30 seconds: it checks whether Apple's service
+echo   still lists the phone and reads what the phone sends on its capture
+echo   interface for 3 seconds (sending nothing). Then it switches back.
+echo   Nothing is installed and no data on the phone is touched.
 call :ask "Run the switch test now"
 if "%ANSWER%"=="Y" goto :step1_run
 >> "%KIT_SUMMARY%" echo 1b usb_activate --enable                    SKIPPED  (answered No)
@@ -112,6 +113,15 @@ set "CHECK_IN=%RES%\1b-usb-enable.txt"
 set "CHECK_LABEL=enable request"
 call :ps usb-result
 "%PSEXE%" -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 4"
+echo   If you can, look now whether Photos or Apple Devices still show the phone.
+set "STEP_EXE=%DRIVE%"
+set "STEP_NAME=1b1 helper: Apple listing + 3 s relay"
+set "STEP_TIMEOUT=120"
+set "STEP_OUT=%RES%\1b1-capture-mode.txt"
+set "STEP_ARGS=--utility --debug --logdir drive-logs --script scripts\capture-mode.txt"
+call :ps step
+set "CHECK_IN=%RES%\1b1-capture-mode.txt"
+call :ps capture-mode
 set "STEP_OK_CODES=0 3"
 set "STEP_EXE=%USBACT%"
 set "STEP_NAME=1b2 usb_activate --list (in capture mode?)"
@@ -127,10 +137,6 @@ set "STEP_OUT=%RES%\1b3-system-after-enable.txt"
 set "STEP_EXE=kit:sysinfo"
 set "STEP_ARGS="
 call :ps step
-echo.
-echo   The phone should now be in screen-capture mode for 10 seconds.
-echo   If you can, look now whether Photos or Apple Devices still show it.
-"%PSEXE%" -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 10"
 set "STEP_EXE=%USBACT%"
 set "STEP_NAME=1c usb_activate --disable"
 set "STEP_TIMEOUT=60"
@@ -150,6 +156,14 @@ set "STEP_ARGS=--list"
 call :ps step
 set "STEP_OK_CODES="
 type "%RES%\1c2-usb-list-after-disable.txt" 2>nul
+set "STEP_EXE=%DRIVE%"
+set "STEP_NAME=1c3 helper: Apple lists the phone again?"
+set "STEP_TIMEOUT=60"
+set "STEP_OUT=%RES%\1c3-after-restore.txt"
+set "STEP_ARGS=--utility --debug --logdir drive-logs --script scripts\after-restore.txt"
+call :ps step
+set "CHECK_IN=%RES%\1c3-after-restore.txt"
+call :ps restore-wait
 echo   Done. If the phone shows anything unusual, unplug it for 5 seconds and plug it back in.
 :step1_done
 echo.

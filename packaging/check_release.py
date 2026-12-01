@@ -34,7 +34,9 @@ if sys.platform == "win32":
     REQUIRED_FILES += (os.path.join("_internal", "pytun_pmd3", "wintun", "bin", "amd64", "wintun.dll"),
                        # the Wintun Prebuilt Binaries License must travel with the DLL
                        os.path.join("_internal", "pytun_pmd3", "wintun", "bin", "amd64", "LICENSE.txt"),
-                       os.path.join("_internal", "pytun_pmd3", "wintun", "LICENSE.txt"))
+                       os.path.join("_internal", "pytun_pmd3", "wintun", "LICENSE.txt"),
+                       # libusb-win32 for the USB relay, with its licence and notices (fetch_libusb0.py)
+                       "libusb0.dll", "libusb-win32-COPYING_LGPL.txt", "THIRD_PARTY_NOTICES-libusb-win32.md")
 
 
 def pmd3_modules() -> list[str]:

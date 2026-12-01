@@ -28,6 +28,7 @@ from .lanes import Job, Lane
 from .logs import LogStreamer
 from .ops import CLOSE_OP, INLINE_OPS, OPS, JobContext, OpSpec
 from .session import SessionConfig, SessionManager
+from .usb.relay import RelayEntry, UsbAccess, close_all, relay_close, relay_status
 
 log = logging.getLogger(__name__)
 
@@ -37,10 +38,12 @@ ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 ID_IN_PREFIX = re.compile(rb'"id"\s*:\s*"([A-Za-z0-9_.\-]{1,64})"')
 REJECT_WINDOW_S = 0.25
 CAPABILITIES = ["touch", "keys", "text", "buttons", "display", "device_info", "power", "apps", "files", "crash",
-                "logs", "location", "wifi", "ddi", "devmode", "devices"]
+                "logs", "location", "wifi", "ddi", "devmode", "devices", "usb"]
+UTILITY_CAPABILITIES = ["devices", "usb"]
 # lane: (concurrency, queue limit). "files" keeps >= 2 device connections busy in parallel.
+# "relay" has no queue: a usb.relay request either starts at once or gets busy.
 LANES = {"control": (2, 8), "text": (1, 4), "files": (3, 32), "apps": (2, 8), "logs": (1, 4), "info": (2, 16),
-         "close": (1, 1)}
+         "usb": (2, 8), "relay": (4, 0), "close": (1, 1)}
 SHUTDOWN_HARD_LIMIT_S = 4.5
 
 
@@ -77,7 +80,7 @@ def _dump(obj: dict) -> bytes:
 class Helper:
     def __init__(self, *, mode: str, udid: Optional[str], transport: Optional[str], stdin_fd: int, stdout_fd: int,
                  data_in_fd: Optional[int], data_out_fd: Optional[int], connector: Connector,
-                 config: Optional[HelperConfig] = None) -> None:
+                 config: Optional[HelperConfig] = None, usb: Optional[UsbAccess] = None) -> None:
         assert mode in ("session", "utility")
         self.mode = mode
         self.udid = udid
@@ -87,6 +90,8 @@ class Helper:
         self.data_in_fd = data_in_fd
         self.data_out_fd = data_out_fd
         self.connector = connector
+        self.usb = usb or UsbAccess(None)
+        self.relays: dict[str, RelayEntry] = {}
         self.cfg = config or HelperConfig()
         self.exit_code = 0
         self.handshaken = False
@@ -212,7 +217,7 @@ class Helper:
             "python": platform.python_version(),
             "mode": self.mode,
             "transport": self.transport,
-            "capabilities": CAPABILITIES if self.mode == "session" else ["devices"],
+            "capabilities": CAPABILITIES if self.mode == "session" else UTILITY_CAPABILITIES,
             "limits": {
                 "max_line": MAX_LINE,
                 "lanes": {k: {"concurrency": c, "queue": q} for k, (c, q) in LANES.items() if k != "close"},
@@ -288,6 +293,8 @@ class Helper:
                 os._exit(self.exit_code)
 
             threading.Thread(target=_force, name="exit-watchdog", daemon=True).start()
+        with contextlib.suppress(BaseException):
+            await close_all(self, "session_end")
         for job in list(self.inflight.values()):
             self.lanes[job.spec.lane].cancel(job, HelperError("session.ended", "helper is stopping"))
         with contextlib.suppress(BaseException):
@@ -509,12 +516,15 @@ class Helper:
                 return {"found": False}
             self.lanes[job.spec.lane].cancel(job, HelperError("cancelled", "cancelled by the host"))
             return {"found": True}
+        if op == "usb.relay.close":
+            return relay_close(self, args)
         if op == "session.status":
             status: dict[str, Any] = {"mode": self.mode, "inflight": len(self.inflight),
                                       "input": self.pipeline.counters(),
                                       "lanes": {k: {"running": len(v.running), "queued": len(v.queue)}
                                                 for k, v in self.lanes.items()},
-                                      "log_dropped": self.logs.dropped + self.writer.dropped_low}
+                                      "log_dropped": self.logs.dropped + self.writer.dropped_low,
+                                      "usb": relay_status(self)}
             if self.session is not None:
                 status["session"] = self.session.status()
             return status
