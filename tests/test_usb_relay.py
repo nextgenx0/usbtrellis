@@ -321,9 +321,12 @@ def test_relay_throughput_and_added_latency(read_size):
 
 
 def test_relay_latency_at_40_mb_per_s():
-    """Paced at about 40 MB/s (256 KiB every 6.5 ms), below what the pipe takes: no queueing in the helper."""
-    script = [x for _ in range(300) for x in ({"stream": {"bytes": 256 * 1024, "chunk": 256 * 1024}},
-                                              {"delay_ms": 6.5})]
+    """Paced at about 40 MB/s (256 KiB every 6.5 ms), below what the pipe takes: no queueing in the helper.
+
+    Paced against absolute times (at_ms), so a coarse sleep (15.6 ms timer ticks on Windows) does not lower the rate.
+    """
+    script = [x for i in range(300) for x in ({"at_ms": i * 6.5},
+                                              {"stream": {"bytes": 256 * 1024, "chunk": 256 * 1024}})]
     lib = FakeLibusb0({"devices": [phone(capture=True, script=script)]})
     h = harness(lib)
     try:
