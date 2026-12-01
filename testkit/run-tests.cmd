@@ -111,6 +111,22 @@ call :ps step
 set "CHECK_IN=%RES%\1b-usb-enable.txt"
 set "CHECK_LABEL=enable request"
 call :ps usb-result
+"%PSEXE%" -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 4"
+set "STEP_OK_CODES=0 3"
+set "STEP_EXE=%USBACT%"
+set "STEP_NAME=1b2 usb_activate --list (in capture mode?)"
+set "STEP_TIMEOUT=60"
+set "STEP_OUT=%RES%\1b2-usb-list-after-enable.txt"
+set "STEP_ARGS=--list"
+call :ps step
+set "STEP_OK_CODES="
+type "%RES%\1b2-usb-list-after-enable.txt" 2>nul
+set "STEP_NAME=1b3 system report (USB nodes in capture mode)"
+set "STEP_TIMEOUT=90"
+set "STEP_OUT=%RES%\1b3-system-after-enable.txt"
+set "STEP_EXE=kit:sysinfo"
+set "STEP_ARGS="
+call :ps step
 echo.
 echo   The phone should now be in screen-capture mode for 10 seconds.
 echo   If you can, look now whether Photos or Apple Devices still show it.
@@ -124,6 +140,16 @@ call :ps step
 set "CHECK_IN=%RES%\1c-usb-disable.txt"
 set "CHECK_LABEL=disable request"
 call :ps usb-result
+"%PSEXE%" -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 4"
+set "STEP_OK_CODES=0 3"
+set "STEP_EXE=%USBACT%"
+set "STEP_NAME=1c2 usb_activate --list (back to normal?)"
+set "STEP_TIMEOUT=60"
+set "STEP_OUT=%RES%\1c2-usb-list-after-disable.txt"
+set "STEP_ARGS=--list"
+call :ps step
+set "STEP_OK_CODES="
+type "%RES%\1c2-usb-list-after-disable.txt" 2>nul
 echo   Done. If the phone shows anything unusual, unplug it for 5 seconds and plug it back in.
 :step1_done
 echo.
